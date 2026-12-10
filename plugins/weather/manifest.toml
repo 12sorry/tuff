@@ -1,0 +1,10 @@
+name = "Погода"
+version = "0.1.0"
+description = "Погода в статус-баре и в блоках ```weather (Open-Meteo)"
+abi = 2
+main = "main.wasm"
+refresh_secs = 900
+code_blocks = ["weather"]
+
+[permissions]
+http = ["api.open-meteo.com", "geocoding-api.open-meteo.com"]

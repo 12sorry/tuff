@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mdpad-core",
+    "crates/mdpad-app",
+    "crates/mdpad-mod-editor",
+    "crates/mdpad-mod-preview",
+    "crates/mdpad-mod-sidebar",
+    "crates/mdpad-mod-toolbar",
+    "crates/mdpad-mod-status",
+    "crates/mdpad-mod-wasm",
+    "crates/mdpad-modules",
+]
+# The example plugins under plugins/ are detached crates (`[workspace]` in
+# their own manifests) because they build for wasm32, not for the host.
+exclude = ["plugins/wordcount", "plugins/counter", "plugins/outline", "plugins/weather"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+license = "MIT"
+repository = "https://github.com/12sorry/tuff"
+homepage = "https://github.com/12sorry/tuff"
+
+[workspace.dependencies]
+gpui-kit = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
+data-url = "0.3"
+# The vault watcher. Pinned exactly because `notify` is already in the tree
+# through `gpui-kit` (8.2.1): the exact pin keeps one copy and no surprise
+# bump of the inotify backend under a running editor.
+notify = "=8.2.1"
+# `portable-dispatch` keeps wasmi on its loop-based interpreter: the default
+# tail-call backend relies on LLVM sibling-call elimination, and without it a
+# tight `(loop (br))` in a guest recurses on the native stack and kills the
+# process before fuel runs out.
+wasmi = { version = "2", features = ["portable-dispatch"] }
+
+mdpad-core = { path = "crates/mdpad-core" }
+mdpad-modules = { path = "crates/mdpad-modules" }
+mdpad-mod-editor = { path = "crates/mdpad-mod-editor" }
+mdpad-mod-preview = { path = "crates/mdpad-mod-preview" }
+mdpad-mod-sidebar = { path = "crates/mdpad-mod-sidebar" }
+mdpad-mod-status = { path = "crates/mdpad-mod-status" }
+mdpad-mod-toolbar = { path = "crates/mdpad-mod-toolbar" }
+mdpad-mod-wasm = { path = "crates/mdpad-mod-wasm" }
+
+[workspace.lints.rust]
+# Nothing in the workspace needs raw pointers; only the wasm guest plugins do.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# GPUI callbacks and the settings dialog legitimately take many positional
+# arguments; splitting them into structs would not improve clarity.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[profile.dev]
+opt-level = 1
+# Full debuginfo for the gpui/gtk dependency tree makes each debug binary
+# ~1 GB and lets stale copies pile up in target/debug/deps. Line tables
+# are enough for backtraces and keep the artifacts an order of magnitude
+# smaller.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

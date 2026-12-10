@@ -1,0 +1,18 @@
+[package]
+name = "mdpad-mod-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "WASM plugins for mdpad: status items computed by guest modules"
+
+[dependencies]
+gpui-kit.workspace = true
+mdpad-core.workspace = true
+wasmi.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = { workspace = true }
+
+[lints]
+workspace = true

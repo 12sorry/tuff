@@ -1,0 +1,56 @@
+# Tuff — раскладка и метрики. Цвета лежат в colors.toml.
+
+[meta]
+name = "Tuff Mono"
+description = "Монохром, один шрифт, без радиусов, оранжевый курсор."
+author = "mdpad"
+
+[ui]
+font_family      = "JetBrains Mono"
+mono_font_family = "JetBrains Mono"
+font_size        = 14.0
+small_size       = 13.0
+mono_font_size   = 14.0
+radius           = 0.0
+toolbar_height   = 32.0
+status_height    = 24.0
+panel_padding    = 8.0
+transition_ms    = 0.0
+glyph_icons      = true
+
+[preview]
+font_family   = "JetBrains Mono"
+font_size     = 14.0
+paragraph_gap = 1.0
+# 1.0 — H1 как обычный текст: иерархия из `#`, веса и линий, а не из размера.
+heading_scale = 1.0
+line_height   = 1.71
+heading_marks = true       # `#` / `##` перед заголовком в fg_dim
+heading_rules = true       # линия под H1/H2 в hr
+mono_task_markers = true   # `[x]` / `[ ]` вместо квадратика с галочкой
+mono_code_blocks  = true   # блок кода в JetBrains Mono
+mono_inline_code  = true   # inline-код в JetBrains Mono
+
+[layout]
+sidebar_width    = 256.0
+editor_padding   = 16.0
+toolbar_in_editor = true
+
+# Каркас: рабочая область и статус. Тулбар живёт в колонке редактора
+# (toolbar_in_editor = true), шапка сайдбара занимает верхний левый угол.
+[[node]]
+id = "root"
+type = "column"
+
+[[node]]
+id = "n2"
+parent = "root"
+type = "slot"
+slot = "workspace"
+style = { flex = 1.0 }
+
+[[node]]
+id = "n3"
+parent = "root"
+type = "slot"
+slot = "status"

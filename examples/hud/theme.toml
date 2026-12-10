@@ -1,0 +1,56 @@
+# HUD Observatory — палитра пресета.
+# Устанавливается вместе с раскладкой и не трогает ваш theme.toml.
+# Цвета с альфой: #rrggbbaa.
+
+# HUD — это тёмный sci-fi пресет: раскладка рисует тёмные панели и звёздный
+# фон в обеих вариантах. Поэтому «светлая» палитра тоже светлая по *тексту* —
+# иначе `#0b1a24` на тёмном редакторе давал нечитаемые подписи (D1). Разница
+# между Light и Dark здесь в оттенке акцента, а не в цвете surfaces.
+
+[light]
+background = "#02060f"
+foreground = "#d7ecf7"
+border = "#2a6f96"
+muted = "#0a1a2a"
+muted_foreground = "#a9c8dc"
+primary = "#1a7fa8"
+primary_foreground = "#f2fbff"
+primary_hover = "#2a93bd"
+secondary = "#0a1a2a"
+accent = "#12324a"
+selection = "#1d567c"
+caret = "#5fd0ff"
+
+[dark]
+background = "#02060fdd"
+foreground = "#d7ecf7"
+border = "#1d567c"
+muted = "#0a1a2a"
+muted_foreground = "#7fa8c0"
+primary = "#5fd0ff"
+primary_foreground = "#02121c"
+primary_hover = "#8fe4ff"
+secondary = "#0a1a2a"
+accent = "#12324a"
+selection = "#1d567c"
+caret = "#5fd0ff"
+
+[styles.status]
+background = "#02060f00"
+border = "#1d567c"
+padding = 4.0
+
+[styles.toolbar]
+background = "#02060f00"
+border = "#1d567c"
+padding = 4.0
+
+[styles.sidebar]
+# A scrim: the starfield behind the pane was eating low-contrast captions.
+background = "#02060ff2"
+
+[styles.preview]
+background = "#02060ff5"
+
+[styles.editor]
+background = "#02060ff5"

@@ -1,0 +1,71 @@
+# Maintainer: 12sorry <https://github.com/12sorry>
+#
+# Arch/CachyOS package for tuff. pkgver mirrors [workspace.package] version in
+# the repository's Cargo.toml; bump both together.
+#
+# Create the source tarball from a clean checkout of the tag or HEAD:
+#
+#   git archive --prefix=tuff-$pkgver/ -o packaging/tuff-$pkgver.tar.gz <tag>
+#
+# Once a GitHub release tag (v$pkgver) is published, source can also point to
+# "https://github.com/12sorry/tuff/archive/refs/tags/v$pkgver.tar.gz".
+
+pkgname=tuff
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="tuff — Markdown editor with live GFM preview, built on GPUI"
+arch=('x86_64')
+url="https://github.com/12sorry/tuff"
+license=('MIT')
+depends=(
+  # Direct NEEDED entries of target/release/mdpad, checked with readelf -d.
+  'gtk3'              # file dialogs (rfd, gtk3 feature) + windowing
+  'glib2'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  # wgpu loads the Vulkan loader with dlopen, so it never shows up in NEEDED.
+  'vulkan-icd-loader'
+)
+makedepends=(
+  # rust-toolchain.toml pins 1.99.1; the distro package provides cargo too.
+  'rust>=1.99.1'
+  # Used by the gtk/glib/wayland/fontconfig -sys crates at build time.
+  'pkgconf'
+)
+optdepends=(
+  'vulkan-radeon: Vulkan driver for AMD GPUs'
+  'vulkan-intel: Vulkan driver for Intel GPUs'
+  'nvidia-utils: Vulkan driver for NVIDIA GPUs'
+  'ttf-jetbrains-mono: monospace font used by the bundled themes'
+  'ttf-noto-fonts: UI font used by the bundled themes'
+)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+# makepkg's `lto` option appends -flto=auto to CFLAGS, and the C log shim that
+# wayland-backend's build script compiles through `cc` then ends up as GCC LTO
+# bytecode. rustc links with rust-lld, which does not run GCC's LTO plugin, so
+# the link dies with `undefined symbol: wl_log_trampoline_to_rust_client`.
+# Rust LTO is unaffected: [profile.release] in Cargo.toml sets lto = "thin",
+# which rustc performs itself.
+options=(!lto)
+
+build() {
+  cd "$pkgname-$pkgver"
+  # CachyOS users who want a target-tuned binary can export
+  # RUSTFLAGS="-C target-cpu=x86-64-v3" before makepkg; the default build stays
+  # portable on purpose. release profile already does thin LTO and strips.
+  cargo build --release --locked -p mdpad
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+
+  install -Dm755 target/release/mdpad "$pkgdir/usr/bin/mdpad"
+  install -Dm644 packaging/tuff.desktop \
+    "$pkgdir/usr/share/applications/tuff.desktop"
+  install -Dm644 packaging/tuff.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/tuff.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

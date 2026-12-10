@@ -1,0 +1,33 @@
+[package]
+name = "mdpad-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "mdpad kernel: document, commands, slots, config, storage"
+
+[dependencies]
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+rfd.workspace = true
+data-url.workspace = true
+notify.workspace = true
+
+[dev-dependencies]
+# `tests/ui_smoke.rs` drives the real UI in GPUI's headless test platform.
+# The feature is enabled on `gpui-pre` directly, not through `gpui-kit`:
+# gpui-kit 0.9.0's `test-support` also touches `gpui-fast?/test-support`, and
+# resolving gpui-kit's optional fast family pins `taffy =0.15.0` /
+# `unicode-properties =0.1.3` against this workspace's gpui-pre 0.3.11 lock
+# (`0.15.1` / `0.1.5`), which the resolver cannot reconcile.
+gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
+# The editor element lives in a module, so the smoke test mounts the shipped
+# composition root instead of an empty registry. Dev-dependency only: the
+# kernel still does not depend on any module crate.
+mdpad-modules = { path = "../mdpad-modules" }
+
+[lints]
+workspace = true

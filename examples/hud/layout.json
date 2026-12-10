@@ -1,0 +1,1134 @@
+{
+  "type": "column",
+  "style": {
+    "background": "#02040a",
+    "image": "hud/assets/bg.png",
+    "image_fit": "cover",
+    "image_opacity": 0.9,
+    "padding": 6,
+    "gap": 6
+  },
+  "children": [
+    {
+      "type": "slot",
+      "slot": "status",
+      "style": {
+        "border": "#1d567c",
+        "border_width": 1,
+        "radius": 4,
+        "padding": 2,
+        "gradient": [
+          "#071a2b",
+          "#02040a"
+        ],
+        "gradient_angle": 90,
+        "glow": "#1d567c",
+        "glow_blur": 10,
+        "glow_alpha": 0.35,
+        "animate": "pulse",
+        "animate_speed": 4.0,
+        "animate_amount": 0.3
+      }
+    },
+    {
+      "type": "row",
+      "style": {
+        "flex": 1.0,
+        "gap": 6
+      },
+      "children": [
+        {
+          "type": "column",
+          "style": {
+            "width": 192,
+            "gap": 6,
+            "animate": "slide",
+            "animate_speed": 0.6
+          },
+          "children": [
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "NEXUS OBSERVATORY",
+                  "style": {
+                    "font_size": 11,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "divider",
+                  "style": {
+                    "height": 1,
+                    "border": "#1d567c"
+                  }
+                },
+                {
+                  "type": "image",
+                  "src": "hud/assets/orb_blue.png",
+                  "style": {
+                    "width": 176,
+                    "height": 86,
+                    "image_fit": "contain"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "SECTOR 04 · ORBITAL BODY",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "animate": "pulse",
+                "animate_speed": 3.6,
+                "animate_amount": 0.4
+              },
+              "children": [
+                {
+                  "type": "row",
+                  "style": {
+                    "gap": 4,
+                    "align": "center"
+                  },
+                  "children": [
+                    {
+                      "type": "image",
+                      "src": "hud/assets/chart_ring.png",
+                      "style": {
+                        "width": 78,
+                        "height": 78,
+                        "image_fit": "contain"
+                      }
+                    },
+                    {
+                      "type": "column",
+                      "style": {
+                        "gap": 1
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "CORE",
+                          "style": {
+                            "font_size": 9,
+                            "color": "#a9c8dc",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "8.4K",
+                          "style": {
+                            "font_size": 22,
+                            "color": "#9fe4ff",
+                            "font_family": "DejaVu Sans Mono",
+                            "weight": "bold"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "STABLE",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#6fe0b0",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "divider",
+                  "style": {
+                    "height": 1,
+                    "border": "#1d567c"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "FLUX 0.42 · SPIN 0.18",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "animate": "scan",
+                "animate_speed": 6.0
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "TELEMETRY",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "image",
+                  "src": "hud/assets/chart_line.png",
+                  "style": {
+                    "width": 176,
+                    "height": 54,
+                    "image_fit": "contain"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "LOAD 38% · SYNC 99.2",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "SPECTRUM",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "image",
+                  "src": "hud/assets/chart_wave.png",
+                  "style": {
+                    "width": 176,
+                    "height": 50,
+                    "image_fit": "contain"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "BAND 04..09 · QUIET",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "flex": 1
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "EVENT BUFFER",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "divider",
+                  "style": {
+                    "height": 1,
+                    "border": "#1d567c"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "04:11  flare suppressed",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "04:16  mesh refined",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "04:22  drift corrected",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "04:29  buffer flushed",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "slot",
+          "slot": "workspace",
+          "style": {
+            "flex": 1.0,
+            "border": "#2b6f9c",
+            "border_width": 1,
+            "radius": 4,
+            "glow": "#2b6f9c",
+            "glow_blur": 16,
+            "glow_alpha": 0.3,
+            "animate": "fade",
+            "animate_speed": 0.7
+          }
+        },
+        {
+          "type": "column",
+          "style": {
+            "width": 252,
+            "gap": 6,
+            "animate": "slide_right",
+            "animate_speed": 0.6
+          },
+          "children": [
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "flex": 1
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "SYSTEM LOG",
+                  "style": {
+                    "font_size": 11,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "divider",
+                  "style": {
+                    "height": 1,
+                    "border": "#1d567c"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:09  telemetry link established",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:12  orbital body locked",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:18  core temperature 8.4K",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:26  spectrum sweep complete",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:33  terrain mesh loaded",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:40  river path resolved",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:41:52  archive index rebuilt",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:42:03  signal lock 98.7%",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:42:11  power output 84%",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:42:19  grid sync nominal",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:42:27  no anomalies detected",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "00:42:31  awaiting next cycle",
+                  "style": {
+                    "font_size": 8.25,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "animate": "scan",
+                "animate_speed": 5.0
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "ORBITAL BODY",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "row",
+                  "style": {
+                    "gap": 4,
+                    "align": "center"
+                  },
+                  "children": [
+                    {
+                      "type": "image",
+                      "src": "hud/assets/orb_red.png",
+                      "style": {
+                        "width": 66,
+                        "height": 66,
+                        "image_fit": "contain"
+                      }
+                    },
+                    {
+                      "type": "column",
+                      "style": {
+                        "gap": 1
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "MASS   3.4e9",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#a9c8dc",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "TEMP   8.4K",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#a9c8dc",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "SPIN   0.42",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#a9c8dc",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "POWER GRID",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "image",
+                  "src": "hud/assets/chart_bars.png",
+                  "style": {
+                    "width": 230,
+                    "height": 52,
+                    "image_fit": "contain"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "OUTPUT 84% · 12 CELLS",
+                  "style": {
+                    "font_size": 8.5,
+                    "color": "#a9c8dc",
+                    "font_family": "DejaVu Sans Mono"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "gradient": [
+                  "#0a1a2a",
+                  "#03080f"
+                ],
+                "gradient_angle": 165,
+                "border": "#1d567c",
+                "border_width": 1,
+                "radius": 4,
+                "padding": 6,
+                "gap": 3,
+                "glow": "#1d567c",
+                "glow_blur": 10,
+                "glow_alpha": 0.35,
+                "animate": "pulse",
+                "animate_speed": 2.8,
+                "animate_amount": 0.5
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "SIGNAL",
+                  "style": {
+                    "font_size": 10,
+                    "color": "#9fe4ff",
+                    "font_family": "DejaVu Sans Mono",
+                    "weight": "bold"
+                  }
+                },
+                {
+                  "type": "row",
+                  "style": {
+                    "gap": 4,
+                    "align": "center"
+                  },
+                  "children": [
+                    {
+                      "type": "image",
+                      "src": "hud/assets/chart_ring.png",
+                      "style": {
+                        "width": 74,
+                        "height": 74,
+                        "image_fit": "contain"
+                      }
+                    },
+                    {
+                      "type": "column",
+                      "style": {
+                        "gap": 1
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "LOCK",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#a9c8dc",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "98.7%",
+                          "style": {
+                            "font_size": 18,
+                            "color": "#9fe4ff",
+                            "font_family": "DejaVu Sans Mono",
+                            "weight": "bold"
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "UPLINK",
+                          "style": {
+                            "font_size": 8.5,
+                            "color": "#6fe0b0",
+                            "font_family": "DejaVu Sans Mono"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "style": {
+        "height": 146,
+        "gap": 6,
+        "animate": "slide_up",
+        "animate_speed": 0.6
+      },
+      "children": [
+        {
+          "type": "column",
+          "style": {
+            "gradient": [
+              "#0a1a2a",
+              "#03080f"
+            ],
+            "gradient_angle": 165,
+            "border": "#1d567c",
+            "border_width": 1,
+            "radius": 4,
+            "padding": 6,
+            "gap": 3,
+            "glow": "#1d567c",
+            "glow_blur": 10,
+            "glow_alpha": 0.35,
+            "flex": 1
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "ACCESS",
+              "style": {
+                "font_size": 10,
+                "color": "#9fe4ff",
+                "font_family": "DejaVu Sans Mono",
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "divider",
+              "style": {
+                "height": 1,
+                "border": "#1d567c"
+              }
+            },
+            {
+              "type": "text",
+              "text": "LEVEL 04",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "TOKEN OK",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "NODE 11",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "LATENCY 12ms",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "style": {
+            "gradient": [
+              "#0a1a2a",
+              "#03080f"
+            ],
+            "gradient_angle": 165,
+            "border": "#1d567c",
+            "border_width": 1,
+            "radius": 4,
+            "padding": 6,
+            "gap": 3,
+            "glow": "#1d567c",
+            "glow_blur": 10,
+            "glow_alpha": 0.35,
+            "flex": 1
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "TERRAIN",
+              "style": {
+                "font_size": 10,
+                "color": "#9fe4ff",
+                "font_family": "DejaVu Sans Mono",
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "image",
+              "src": "hud/assets/land.png",
+              "style": {
+                "width": 190,
+                "height": 70,
+                "image_fit": "cover"
+              }
+            },
+            {
+              "type": "text",
+              "text": "SECTOR 11 · RIDGE",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "style": {
+            "gradient": [
+              "#0a1a2a",
+              "#03080f"
+            ],
+            "gradient_angle": 165,
+            "border": "#1d567c",
+            "border_width": 1,
+            "radius": 4,
+            "padding": 6,
+            "gap": 3,
+            "glow": "#1d567c",
+            "glow_blur": 10,
+            "glow_alpha": 0.35,
+            "flex": 1
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "FLOW",
+              "style": {
+                "font_size": 10,
+                "color": "#9fe4ff",
+                "font_family": "DejaVu Sans Mono",
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "image",
+              "src": "hud/assets/chart_wave.png",
+              "style": {
+                "width": 190,
+                "height": 48,
+                "image_fit": "contain"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Δ 0.018 · RIVER BED",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "style": {
+            "gradient": [
+              "#0a1a2a",
+              "#03080f"
+            ],
+            "gradient_angle": 165,
+            "border": "#1d567c",
+            "border_width": 1,
+            "radius": 4,
+            "padding": 6,
+            "gap": 3,
+            "glow": "#1d567c",
+            "glow_blur": 10,
+            "glow_alpha": 0.35,
+            "flex": 1
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "ARCHIVE",
+              "style": {
+                "font_size": 10,
+                "color": "#9fe4ff",
+                "font_family": "DejaVu Sans Mono",
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "row",
+              "style": {
+                "gap": 4,
+                "align": "center"
+              },
+              "children": [
+                {
+                  "type": "image",
+                  "src": "hud/assets/orb_violet.png",
+                  "style": {
+                    "width": 56,
+                    "height": 56,
+                    "image_fit": "contain"
+                  }
+                },
+                {
+                  "type": "column",
+                  "style": {
+                    "gap": 1
+                  },
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "42 NODES",
+                      "style": {
+                        "font_size": 8.5,
+                        "color": "#a9c8dc",
+                        "font_family": "DejaVu Sans Mono"
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "3.2 TB",
+                      "style": {
+                        "font_size": 8.5,
+                        "color": "#a9c8dc",
+                        "font_family": "DejaVu Sans Mono"
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "SYNCED",
+                      "style": {
+                        "font_size": 8.5,
+                        "color": "#6fe0b0",
+                        "font_family": "DejaVu Sans Mono"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "style": {
+            "gradient": [
+              "#0a1a2a",
+              "#03080f"
+            ],
+            "gradient_angle": 165,
+            "border": "#1d567c",
+            "border_width": 1,
+            "radius": 4,
+            "padding": 6,
+            "gap": 3,
+            "glow": "#1d567c",
+            "glow_blur": 10,
+            "glow_alpha": 0.35,
+            "flex": 1
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "GRID",
+              "style": {
+                "font_size": 10,
+                "color": "#9fe4ff",
+                "font_family": "DejaVu Sans Mono",
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "divider",
+              "style": {
+                "height": 1,
+                "border": "#1d567c"
+              }
+            },
+            {
+              "type": "text",
+              "text": "CELL A  NOMINAL",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "CELL B  NOMINAL",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "CELL C  DRIFT",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            },
+            {
+              "type": "text",
+              "text": "CELL D  NOMINAL",
+              "style": {
+                "font_size": 8.5,
+                "color": "#a9c8dc",
+                "font_family": "DejaVu Sans Mono"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "style": {
+        "height": 40,
+        "gap": 6,
+        "gradient": [
+          "#071a2b",
+          "#02040a"
+        ],
+        "gradient_angle": 90,
+        "border": "#1d567c",
+        "border_width": 1,
+        "radius": 4,
+        "padding": 2,
+        "glow": "#1d567c",
+        "glow_blur": 10,
+        "glow_alpha": 0.3,
+        "animate": "slide_down",
+        "animate_speed": 0.6
+      },
+      "children": [
+        {
+          "type": "slot",
+          "slot": "toolbar"
+        }
+      ]
+    }
+  ]
+}

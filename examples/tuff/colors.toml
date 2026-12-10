@@ -1,0 +1,51 @@
+# Tuff — брутализм. Серая вулканическая порода, один акцент.
+# Полная спецификация: DESIGN.md рядом с этим файлом.
+#
+# error/warn/link/code_bg/quote_bar/hr заданы — один акцент на всё, как в
+# DESIGN.md. selection остаётся читаемым тоном, а не полной инверсией:
+# редактор и preview рисуют выделение только фоном (у движка нет хука на
+# цвет текста в выделении), поэтому select_fg не задан и падает на
+# foreground — иначе выделенный текст пропал бы. Строки сайдбара
+# инвертируются и без этого: им select_fg тоже достаётся из foreground.
+
+[light]
+background         = "#e4e5e0"
+foreground         = "#1c1d1b"
+border             = "#1c1d1b"
+muted              = "#d8d9d3"
+muted_foreground   = "#5a5d57"
+primary            = "#1c1d1b"
+primary_foreground = "#e4e5e0"
+primary_hover      = "#1c1d1b"
+secondary          = "#d8d9d3"
+accent             = "#d8d9d3"
+selection          = "#c9cbc4"
+caret              = "#a34a1a"
+error              = "#a34a1a"
+warn               = "#a34a1a"
+link               = "#a34a1a"
+code_bg            = "#d8d9d3"
+quote_bar          = "#5a5d57"
+hr                 = "#1c1d1b"
+table_head         = "#d8d9d3"
+
+[dark]
+background         = "#1c1d1b"
+foreground         = "#c9cbc4"
+border             = "#757871"
+muted              = "#242523"
+muted_foreground   = "#8d9088"
+primary            = "#c9cbc4"
+primary_foreground = "#1c1d1b"
+primary_hover      = "#c9cbc4"
+secondary          = "#242523"
+accent             = "#242523"
+selection          = "#4a4c47"
+caret              = "#e0875a"
+error              = "#e0875a"
+warn               = "#e0875a"
+link               = "#e0875a"
+code_bg            = "#242523"
+quote_bar          = "#757871"
+hr                 = "#757871"
+table_head         = "#242523"

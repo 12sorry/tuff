@@ -1,0 +1,16 @@
+/target
+/dist
+
+# Example plugins are detached crates with their own target dirs.
+plugins/*/target
+
+# Secrets and local environment files.
+.env
+.env.*
+
+# Editor/IDE droppings.
+.idea/
+.vscode/
+*.swp
+.~
+*~

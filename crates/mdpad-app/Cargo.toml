@@ -1,0 +1,19 @@
+[package]
+name = "mdpad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "tuff — native GPUI Markdown editor with live GFM preview"
+
+[[bin]]
+name = "mdpad"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+mdpad-core.workspace = true
+mdpad-modules.workspace = true
+
+[lints]
+workspace = true

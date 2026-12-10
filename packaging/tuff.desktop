@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=tuff
+GenericName=Markdown Editor
+GenericName[ru]=Редактор Markdown
+Comment=Markdown editor with live GFM preview
+Comment[ru]=Редактор Markdown с живым предпросмотром GFM
+Exec=/usr/bin/mdpad %f
+TryExec=/usr/bin/mdpad
+Icon=tuff
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;md;editor;notes;preview;заметки;редактор;
+StartupNotify=true
+StartupWMClass=tuff

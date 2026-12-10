@@ -1,0 +1,16 @@
+[package]
+name = "wordcount"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+# Detached from the mdpad workspace: this crate targets wasm32.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true

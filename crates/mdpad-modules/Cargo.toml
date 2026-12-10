@@ -1,0 +1,19 @@
+[package]
+name = "mdpad-modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Composition root: the list of modules mdpad ships with"
+
+[dependencies]
+mdpad-core.workspace = true
+mdpad-mod-editor.workspace = true
+mdpad-mod-preview.workspace = true
+mdpad-mod-sidebar.workspace = true
+mdpad-mod-status.workspace = true
+mdpad-mod-toolbar.workspace = true
+mdpad-mod-wasm.workspace = true
+
+[lints]
+workspace = true

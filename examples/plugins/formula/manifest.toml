@@ -1,0 +1,6 @@
+name = "Formula (demo)"
+version = "0.1.0"
+abi = 1
+description = "Минимальный WASM math-рендерер: возвращает placeholder SVG."
+author = "mdpad"
+main = "main.wat"
