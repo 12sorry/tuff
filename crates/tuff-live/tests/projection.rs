@@ -26,6 +26,7 @@ fn proj(
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     project_line(&buf, &syn, line_ix, &ctx)
 }
@@ -169,6 +170,7 @@ fn search_match_reveals_hidden_url_syntax() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     let p = project_line(&buf, &syn, 0, &ctx);
     assert_eq!(p.visual_text, text);
@@ -190,6 +192,7 @@ fn composing_guard_keeps_active_line_revealed() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     let p = project_line(&buf, &syn, 0, &ctx);
     assert_eq!(p.visual_text, text);
@@ -237,6 +240,7 @@ fn closed_code_fence_collapses_when_inactive_and_unclosed_fence_keeps_eof() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     let p_open = project_line(&buf_c, &syn_c, 0, &ctx_inactive);
     let p_body = project_line(&buf_c, &syn_c, 1, &ctx_inactive);
@@ -280,6 +284,7 @@ fn closed_code_fence_collapses_when_inactive_and_unclosed_fence_keeps_eof() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     assert!(!project_line(&buf_u, &syn_u, 0, &ctx_u).hide_entire_line);
     assert!(!project_line(&buf_u, &syn_u, 2, &ctx_u).hide_entire_line);
@@ -342,6 +347,7 @@ fn display_math_blocks_collapse_with_widget_and_unclosed_stays_visible() {
         has_image_widget: false,
         has_math_widget: true,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     assert!(project_line(&buf, &syn, 0, &ctx_widget).hide_entire_line);
     assert!(project_line(&buf, &syn, 1, &ctx_widget).hide_entire_line);
@@ -373,6 +379,7 @@ fn display_math_blocks_collapse_with_widget_and_unclosed_stays_visible() {
         has_image_widget: false,
         has_math_widget: true,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     assert!(!project_line(&buf_u, &syn_u, 0, &ctx_u).hide_entire_line);
     assert!(!project_line(&buf_u, &syn_u, 1, &ctx_u).hide_entire_line);
@@ -402,6 +409,7 @@ fn standalone_images_collapse_with_widget_but_note_embeds_stay_visible() {
         has_image_widget: true,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     assert!(project_line(&buf, &syn, 0, &ctx).hide_entire_line);
     assert!(project_line(&buf, &syn, 1, &ctx).hide_entire_line);
@@ -432,6 +440,7 @@ fn widget_code_fence_collapses_entire_block_when_inactive() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: true,
+        callout_labels: None,
     };
     for line in 0..4 {
         assert!(project_line(&buf, &syn, line, &ctx).hide_entire_line);
@@ -508,6 +517,7 @@ fn gfm_table_parsing_alignment_collapse_and_reveal() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     for r in 1..=3 {
         assert!(project_line(&buf, &syn, r, &ctx_inactive).hide_entire_line);
@@ -544,4 +554,157 @@ fn gfm_table_parsing_alignment_collapse_and_reveal() {
         ..ctx_inactive
     };
     assert!(!project_line(&buf, &syn, 1, &ctx_search).hide_entire_line);
+}
+
+#[test]
+fn word_range_at_handles_cyrillic_latin_punct_and_empty_line() {
+    let text = "Привет, world!\n\nend";
+    let buf = TextBuffer::new(text);
+
+    let cyr = buf.word_range_at(text.find("ив").unwrap());
+    assert_eq!(buf.slice(cyr), "Привет");
+
+    let lat = buf.word_range_at(text.find("orl").unwrap());
+    assert_eq!(buf.slice(lat), "world");
+
+    let punct = buf.word_range_at(text.find('!').unwrap());
+    assert_eq!(buf.slice(punct), "!");
+
+    let empty_pos = text.find("\n\n").unwrap() + 1;
+    assert_eq!(buf.word_range_at(empty_pos), empty_pos..empty_pos);
+}
+
+#[test]
+fn basic_code_highlighter_is_utf8_safe_and_sorted() {
+    use tuff_live::{BasicCodeHighlighter, CodeHighlighter, LiveTheme};
+
+    let hl = BasicCodeHighlighter::from_theme(&LiveTheme::tuff_dark());
+    let line = r#"let msg = "Привет 🌍"; // коммент 42"#;
+    let spans = hl.highlight_line("rust", line);
+    assert!(!spans.is_empty());
+
+    let mut prev_end = 0usize;
+    for sp in &spans {
+        assert!(sp.range.start >= prev_end);
+        assert!(sp.range.end <= line.len());
+        assert!(line.is_char_boundary(sp.range.start));
+        assert!(line.is_char_boundary(sp.range.end));
+        prev_end = sp.range.end;
+    }
+    assert_eq!(&line[spans[0].range.clone()], "let");
+    assert_eq!(spans[0].color, hl.keyword);
+    assert!(spans.iter().any(|s| s.color == hl.string));
+    assert!(spans.iter().any(|s| s.color == hl.comment));
+}
+
+#[test]
+fn callouts_parse_render_icon_title_and_unfold_when_active() {
+    use tuff_live::CalloutKind;
+
+    let doc = "> [!TIP] Совет\n> Тело **callout**\n\n> [!WARNING]\n> Осторожно\n\nend";
+    let buf = TextBuffer::new(doc);
+    let syn = DocumentSyntax::parse(&buf);
+    assert!(matches!(
+        syn.lines[0].kind,
+        LineKind::CalloutHeader {
+            kind: CalloutKind::Tip,
+            ..
+        }
+    ));
+    assert!(matches!(
+        syn.lines[1].kind,
+        LineKind::CalloutBody {
+            kind: CalloutKind::Tip,
+            ..
+        }
+    ));
+    assert!(matches!(
+        syn.lines[3].kind,
+        LineKind::CalloutHeader {
+            kind: CalloutKind::Warning,
+            title: None,
+            ..
+        }
+    ));
+
+    let end = doc.len();
+    let ctx_inactive = ProjectionContext {
+        selection: &(end..end),
+        focused_ever: true,
+        composing: false,
+        search_matches: &[],
+        policy: RevealPolicy::PerSpan,
+        heading_marks: false,
+        mono_task_markers: false,
+        has_image_widget: false,
+        has_math_widget: false,
+        code_fence_is_widget: false,
+        callout_labels: None,
+    };
+    let h1 = project_line(&buf, &syn, 0, &ctx_inactive);
+    assert_eq!(h1.visual_text, "Совет");
+    assert!(h1.callout.is_some());
+    let h2 = project_line(&buf, &syn, 3, &ctx_inactive);
+    assert_eq!(h2.visual_text, "WARNING");
+
+    let ctx_ru = ProjectionContext {
+        callout_labels: Some(CalloutKind::default_title_ru),
+        ..ctx_inactive
+    };
+    assert_eq!(
+        project_line(&buf, &syn, 3, &ctx_ru).visual_text,
+        "ПРЕДУПРЕЖДЕНИЕ"
+    );
+
+    let ctx_active = ProjectionContext {
+        selection: &(2..2),
+        ..ctx_inactive
+    };
+    assert_eq!(
+        project_line(&buf, &syn, 0, &ctx_active).visual_text,
+        "> [!TIP] Совет"
+    );
+}
+
+#[test]
+fn html_svg_collapses_when_closed_and_protects_unclosed_eof() {
+    let closed =
+        "<svg width=\"40\" height=\"20\">\n  <rect width=\"40\" height=\"20\"/>\n</svg>\nafter";
+    let buf = TextBuffer::new(closed);
+    let syn = DocumentSyntax::parse(&buf);
+    for r in 0..3 {
+        assert!(matches!(
+            syn.lines[r].kind,
+            LineKind::HtmlSvg { closed: true, .. }
+        ));
+    }
+
+    let end = closed.len();
+    let ctx = ProjectionContext {
+        selection: &(end..end),
+        focused_ever: true,
+        composing: false,
+        search_matches: &[],
+        policy: RevealPolicy::PerSpan,
+        heading_marks: false,
+        mono_task_markers: false,
+        has_image_widget: true,
+        has_math_widget: false,
+        code_fence_is_widget: false,
+        callout_labels: None,
+    };
+    for r in 0..3 {
+        assert!(project_line(&buf, &syn, r, &ctx).hide_entire_line);
+    }
+
+    let unclosed = "<svg width=\"40\" height=\"20\">\n<rect/>";
+    let buf_u = TextBuffer::new(unclosed);
+    let syn_u = DocumentSyntax::parse(&buf_u);
+    let ctx_u = ProjectionContext {
+        selection: &(0..0),
+        focused_ever: false,
+        ..ctx
+    };
+    assert!(!project_line(&buf_u, &syn_u, 0, &ctx_u).hide_entire_line);
+    assert!(!project_line(&buf_u, &syn_u, 1, &ctx_u).hide_entire_line);
 }

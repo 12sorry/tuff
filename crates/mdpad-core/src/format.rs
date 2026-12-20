@@ -4,12 +4,19 @@ use std::ops::Range;
 pub enum FormatAction {
     Bold,
     Italic,
+    Strikethrough,
+    Highlight,
     Code,
     Link,
+    Wikilink,
     Heading,
     Quote,
+    Callout,
     List,
+    TaskList,
     CodeBlock,
+    Math,
+    Table,
     Rule,
 }
 
@@ -27,13 +34,20 @@ pub fn apply(text: &mut String, selection: Range<usize>, action: FormatAction) -
     match action {
         FormatAction::Bold => wrap(text, from, to, "**", "**"),
         FormatAction::Italic => wrap(text, from, to, "*", "*"),
+        FormatAction::Strikethrough => wrap(text, from, to, "~~", "~~"),
+        FormatAction::Highlight => wrap(text, from, to, "==", "=="),
         FormatAction::Code => wrap(text, from, to, "`", "`"),
         FormatAction::Link => link(text, from, to),
+        FormatAction::Wikilink => wikilink(text, from, to),
         FormatAction::CodeBlock => code_block(text, from, to),
+        FormatAction::Math => math(text, from, to),
+        FormatAction::Table => table(text, from, to),
         FormatAction::Rule => rule(text, from, to),
         FormatAction::Heading => toggle_heading(text, from, to),
         FormatAction::Quote => toggle_prefix(text, from, to, "> "),
+        FormatAction::Callout => callout(text, from, to),
         FormatAction::List => toggle_prefix(text, from, to, "- "),
+        FormatAction::TaskList => toggle_prefix(text, from, to, "- [ ] "),
     }
 }
 
@@ -82,6 +96,65 @@ fn code_block(text: &mut String, from: usize, to: usize) -> Range<usize> {
     };
     text.replace_range(from..to, &insert);
     caret..caret
+}
+
+fn wikilink(text: &mut String, from: usize, to: usize) -> Range<usize> {
+    if from == to {
+        let placeholder = "заметка";
+        let insert = format!("[[{placeholder}]]");
+        text.replace_range(from..to, &insert);
+        let start = from + 2;
+        start..start + placeholder.len()
+    } else {
+        let selected_len = to - from;
+        let insert = format!("[[{}]]", &text[from..to]);
+        text.replace_range(from..to, &insert);
+        let caret = from + selected_len + 4;
+        caret..caret
+    }
+}
+
+fn callout(text: &mut String, from: usize, to: usize) -> Range<usize> {
+    let prefix = if from == 0 || text[..from].ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let insert = if from == to {
+        format!("{prefix}> [!NOTE]\n> ")
+    } else {
+        let body = text[from..to]
+            .split('\n')
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{prefix}> [!NOTE]\n{body}")
+    };
+    let caret = from + insert.len();
+    text.replace_range(from..to, &insert);
+    caret..caret
+}
+
+fn table(text: &mut String, from: usize, to: usize) -> Range<usize> {
+    let prefix = if from == 0 || text[..from].ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let header = "Заголовок 1";
+    let insert =
+        format!("{prefix}| {header} | Заголовок 2 |\n| --- | --- |\n| Ячейка 1 | Ячейка 2 |\n");
+    text.replace_range(from..to, &insert);
+    let start = from + prefix.len() + 2;
+    start..start + header.len()
+}
+
+fn math(text: &mut String, from: usize, to: usize) -> Range<usize> {
+    if from < to && !text[from..to].contains('\n') {
+        wrap(text, from, to, "$", "$")
+    } else {
+        wrap(text, from, to, "$$\n", "\n$$")
+    }
 }
 
 fn rule(text: &mut String, from: usize, to: usize) -> Range<usize> {
@@ -518,5 +591,96 @@ mod tests {
         // 0..4 covers "one\n": the trailing newline closes line 0.
         assert_eq!(line_window(text, 0, 4), (0, 4));
         assert_eq!(window_line_starts(text, 0, 4), vec![0]);
+    }
+
+    #[test]
+    fn strikethrough_and_highlight_wrap_selection_and_caret() {
+        let mut text = "привет мир".to_owned();
+        let start = text.find("мир").unwrap();
+        let range = apply(
+            &mut text,
+            sel(start, start + "мир".len()),
+            FormatAction::Strikethrough,
+        );
+        assert_eq!(text, "привет ~~мир~~");
+        assert_eq!(&text[range], "");
+
+        let mut text = "hello".to_owned();
+        let range = apply(&mut text, sel(5, 5), FormatAction::Highlight);
+        assert_eq!(text, "hello====");
+        assert_eq!(range, 7..7);
+    }
+
+    #[test]
+    fn task_list_toggles_checkbox_prefix() {
+        let mut text = "один\nдва".to_owned();
+        let len = text.len();
+        apply(&mut text, sel(0, len), FormatAction::TaskList);
+        assert_eq!(text, "- [ ] один\n- [ ] два");
+        let len = text.len();
+        apply(&mut text, sel(0, len), FormatAction::TaskList);
+        assert_eq!(text, "один\nдва");
+    }
+
+    #[test]
+    fn wikilink_inserts_placeholder_or_wraps_selection() {
+        let mut text = "см. ".to_owned();
+        let end = text.len();
+        let range = apply(&mut text, sel(end, end), FormatAction::Wikilink);
+        assert_eq!(text, "см. [[заметка]]");
+        assert_eq!(&text[range], "заметка");
+
+        let mut text = "документ".to_owned();
+        let len = text.len();
+        let range = apply(&mut text, sel(0, len), FormatAction::Wikilink);
+        assert_eq!(text, "[[документ]]");
+        assert_eq!(range, text.len()..text.len());
+    }
+
+    #[test]
+    fn callout_inserts_block_or_wraps_lines() {
+        let mut text = "текст".to_owned();
+        let end = text.len();
+        let range = apply(&mut text, sel(end, end), FormatAction::Callout);
+        assert_eq!(text, "текст\n> [!NOTE]\n> ");
+        assert_eq!(range, text.len()..text.len());
+
+        let mut text = "раз\nдва".to_owned();
+        let len = text.len();
+        let range = apply(&mut text, sel(0, len), FormatAction::Callout);
+        assert_eq!(text, "> [!NOTE]\n> раз\n> два");
+        assert_eq!(range, text.len()..text.len());
+    }
+
+    #[test]
+    fn table_inserts_template_and_selects_first_header() {
+        let mut text = "вступление".to_owned();
+        let end = text.len();
+        let range = apply(&mut text, sel(end, end), FormatAction::Table);
+        assert_eq!(
+            text,
+            "вступление\n| Заголовок 1 | Заголовок 2 |\n| --- | --- |\n| Ячейка 1 | Ячейка 2 |\n"
+        );
+        assert_eq!(&text[range], "Заголовок 1");
+    }
+
+    #[test]
+    fn math_uses_inline_for_single_line_selection_and_block_otherwise() {
+        let mut text = "E = mc^2".to_owned();
+        let len = text.len();
+        let range = apply(&mut text, sel(0, len), FormatAction::Math);
+        assert_eq!(text, "$E = mc^2$");
+        assert_eq!(range, text.len()..text.len());
+
+        let mut text = "a\nb".to_owned();
+        let len = text.len();
+        let range = apply(&mut text, sel(0, len), FormatAction::Math);
+        assert_eq!(text, "$$\na\nb\n$$");
+        assert_eq!(range, text.len()..text.len());
+
+        let mut text = String::new();
+        let range = apply(&mut text, sel(0, 0), FormatAction::Math);
+        assert_eq!(text, "$$\n\n$$");
+        assert_eq!(range, 3..3);
     }
 }

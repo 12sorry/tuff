@@ -376,3 +376,174 @@ fn gfm_table_renders_widget_and_unfolds_on_cell_focus_or_arrow_entry(cx: &mut Te
         assert!(!s.projection_for_line(3).hide_entire_line);
     });
 }
+
+#[gpui::test]
+fn builtin_undo_redo_and_host_disable(cx: &mut TestAppContext) {
+    let (window, editor) = mount(cx, "hello");
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.move_doc_end(false, cx);
+            s.insert_text(" world", cx);
+            assert_eq!(s.value(), "hello world");
+            s.insert_text("!", cx);
+            assert_eq!(s.value(), "hello world!");
+            assert!(s.undo(cx));
+            assert_eq!(s.value(), "hello world");
+            assert!(s.undo(cx));
+            assert_eq!(s.value(), "hello");
+            assert!(s.redo(cx));
+            assert_eq!(s.value(), "hello world");
+
+            // Host can disable built-in history cleanly.
+            s.set_builtin_history(false);
+            s.insert_text("?", cx);
+            assert!(!s.undo(cx));
+            assert_eq!(s.value(), "hello world?");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn smart_lists_enter_continuation_exit_and_tab_indent(cx: &mut TestAppContext) {
+    let (window, editor) = mount(cx, "- first\n1. one\n- [x] done");
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.focus(window, cx);
+            // Unordered list continuation + empty-item exit.
+            let p1 = "- first".len();
+            s.set_selected_range(p1..p1, cx);
+            s.insert_newline(cx);
+            assert!(s.value().starts_with("- first\n- \n"));
+            s.insert_newline(cx);
+            assert!(s.value().starts_with("- first\n\n"));
+
+            // Ordered list increments number.
+            let p2 = s.value().find("1. one").unwrap() + "1. one".len();
+            s.set_selected_range(p2..p2, cx);
+            s.insert_newline(cx);
+            assert!(s.value().contains("1. one\n2. \n"));
+
+            // Task item continues unchecked.
+            s.move_doc_end(false, cx);
+            s.insert_newline(cx);
+            assert!(s.value().ends_with("- [x] done\n- [ ] "));
+
+            // Indent / outdent list item by 2 spaces.
+            s.indent(cx);
+            assert!(s.value().ends_with("\n  - [ ] "));
+            s.outdent(cx);
+            assert!(s.value().ends_with("\n- [ ] "));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn page_navigation_delete_word_forward_and_multiclick(cx: &mut TestAppContext) {
+    let lines: Vec<String> = (0..40).map(|i| format!("line {i} alpha beta")).collect();
+    let text = lines.join("\n");
+    let (window, editor) = mount(cx, &text);
+    draw(cx, window);
+
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.set_selected_range(0..0, cx);
+            s.page_down(false, cx);
+            let after_down = s.buffer().byte_to_line(s.cursor());
+            assert!(after_down > 0, "page_down must advance past line 0");
+            s.page_up(false, cx);
+            assert_eq!(s.buffer().byte_to_line(s.cursor()), 0);
+
+            // Ctrl+Delete removes first word.
+            s.delete_word_forward(cx);
+            assert!(s.value().starts_with(" 0 alpha beta"));
+        });
+    })
+    .unwrap();
+    draw(cx, window);
+
+    // Double-click selects word, triple-click selects entire line.
+    let target_pos = editor.read_with(cx, |s, _| {
+        let geom = s.geometry_cache();
+        let geom = geom.borrow();
+        let g = geom.get(&0).expect("line 0 painted");
+        let idx = s.value().find("alpha").unwrap();
+        let vis = g.projection.doc_to_visual(idx, tuff_live::Bias::Left);
+        let local = g
+            .wrapped
+            .position_for_index(vis, g.line_height)
+            .expect("glyph pos");
+        point(
+            g.text_origin.x + local.x + px(2.),
+            g.text_origin.y + local.y + px(2.),
+        )
+    });
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.mouse_down_click(target_pos, false, false, 2, window, cx);
+            assert_eq!(s.selected_text(), "alpha");
+            s.mouse_down_click(target_pos, false, false, 3, window, cx);
+            assert_eq!(s.selected_text(), " 0 alpha beta");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn ctrl_hover_sets_and_clears_link_tooltip(cx: &mut TestAppContext) {
+    let text = "Open [docs](https://example.com) here";
+    let (window, editor) = mount(cx, text);
+    draw(cx, window);
+
+    let link_pos = editor.read_with(cx, |s, _| {
+        let geom = s.geometry_cache();
+        let geom = geom.borrow();
+        let g = geom.get(&0).expect("line 0 painted");
+        let target = &g.projection.link_targets[0];
+        let local = g
+            .wrapped
+            .position_for_index(target.visual.start, g.line_height)
+            .expect("link glyph pos");
+        point(
+            g.text_origin.x + local.x + px(4.),
+            g.text_origin.y + local.y + px(4.),
+        )
+    });
+
+    // Without Ctrl: no tooltip.
+    cx.update_window(window, |_, _, cx| {
+        editor.update(cx, |s, cx| {
+            s.update_hover(link_pos, false, cx);
+            assert!(s.hovered_link().is_none());
+        });
+    })
+    .unwrap();
+
+    // With Ctrl: sets hovered link and renders tooltip.
+    cx.update_window(window, |_, _, cx| {
+        editor.update(cx, |s, cx| {
+            s.update_hover(link_pos, true, cx);
+            assert_eq!(
+                s.hovered_link().map(|(url, wiki, _)| (url, wiki)),
+                Some(("https://example.com", false))
+            );
+        });
+    })
+    .unwrap();
+    draw(cx, window);
+    let mut view = gpui::VisualTestContext::from_window(window, cx);
+    assert!(view.debug_bounds("live-link-tooltip").is_some());
+    drop(view);
+
+    // Releasing Ctrl clears tooltip.
+    cx.update_window(window, |_, _, cx| {
+        editor.update(cx, |s, cx| {
+            s.update_hover(link_pos, false, cx);
+            assert!(s.hovered_link().is_none());
+        });
+    })
+    .unwrap();
+}

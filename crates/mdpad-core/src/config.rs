@@ -309,8 +309,9 @@ impl PreviewConfig {
 
 /// Toolbar buttons, left to right.
 ///
-/// Known ids: `bold`, `italic`, `heading`, `link`, `code`, `quote`, `list`,
-/// `code_block`, `rule`, and `divider` for a vertical separator.
+/// Known ids: `bold`, `italic`, `strikethrough`, `highlight`, `code`,
+/// `heading`, `list`, `task`, `quote`, `callout`, `link`, `wikilink`,
+/// `code_block`, `math`, `table`, `rule`, and `divider` for a vertical separator.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarConfig {
@@ -323,12 +324,21 @@ impl Default for ToolbarConfig {
             items: [
                 "bold",
                 "italic",
-                "heading",
-                "link",
+                "strikethrough",
+                "highlight",
                 "code",
-                "quote",
+                "divider",
+                "heading",
                 "list",
+                "task",
+                "quote",
+                "callout",
+                "divider",
+                "link",
+                "wikilink",
                 "code_block",
+                "math",
+                "table",
                 "rule",
             ]
             .iter()
@@ -570,6 +580,7 @@ pub struct KeyMap {
     pub italic: String,
     pub link: String,
     pub toggle_sidebar: String,
+    pub toggle_live_preview: String,
     pub quick_open: String,
     pub find: String,
     pub search_vault: String,
@@ -589,6 +600,7 @@ impl Default for KeyMap {
             italic: "ctrl-i".to_owned(),
             link: "ctrl-k".to_owned(),
             toggle_sidebar: "ctrl-e".to_owned(),
+            toggle_live_preview: "ctrl-shift-e".to_owned(),
             quick_open: "ctrl-p".to_owned(),
             find: "ctrl-f".to_owned(),
             search_vault: "ctrl-shift-f".to_owned(),
@@ -702,7 +714,7 @@ const TEMPLATE_HEADER: &str = "\
 #
 # Тулбар: состав и порядок кнопок.
 # [toolbar]
-# items = [bold, italic, heading, link, code, quote, list, code_block, rule]
+# items = [bold, italic, strikethrough, highlight, code, divider, heading, list, task, quote, callout, divider, link, wikilink, code_block, math, table, rule]
 #
 # Модули: уберите id из списка, чтобы выключить часть приложения.
 # Плагины из ~/.config/mdpad/plugins подключаются как wasm.<имя файла>.
@@ -861,6 +873,30 @@ impl Config {
             self.status = StatusConfig::default();
             self.modules = ModulesConfig::default();
         }
+
+        // v2: upgrade the untouched legacy 9-item toolbar default to include
+        // the new formatting/insert tools.
+        const LEGACY_TOOLBAR: [&str; 9] = [
+            "bold",
+            "italic",
+            "heading",
+            "link",
+            "code",
+            "quote",
+            "list",
+            "code_block",
+            "rule",
+        ];
+        if self.toolbar.items.len() == LEGACY_TOOLBAR.len()
+            && self
+                .toolbar
+                .items
+                .iter()
+                .zip(LEGACY_TOOLBAR)
+                .all(|(a, b)| a == b)
+        {
+            self.toolbar = ToolbarConfig::default();
+        }
     }
 }
 
@@ -935,6 +971,32 @@ mod tests {
         let left = config.status.left.clone();
         config.migrate();
         assert_eq!(config.status.left, left);
+    }
+
+    #[test]
+    fn migrates_legacy_default_toolbar_and_preserves_custom() {
+        let mut config = Config::default();
+        config.toolbar.items = [
+            "bold",
+            "italic",
+            "heading",
+            "link",
+            "code",
+            "quote",
+            "list",
+            "code_block",
+            "rule",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        config.migrate();
+        assert_eq!(config.toolbar.items, ToolbarConfig::default().items);
+
+        let mut custom = Config::default();
+        custom.toolbar.items = vec!["bold".to_owned()];
+        custom.migrate();
+        assert_eq!(custom.toolbar.items, vec!["bold".to_owned()]);
     }
 
     #[test]

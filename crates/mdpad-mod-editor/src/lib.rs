@@ -93,8 +93,6 @@ impl Module for Editor {
             .overflow_hidden()
             .h_full()
             .bg(background)
-            .px(px(padding))
-            .pt(px(app.config().layout.editor_padding))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let handled = this.handle_vim_key(event, window, cx);
                 this.vim_sync_readonly(cx);
@@ -133,32 +131,36 @@ impl Module for Editor {
 
         let pane = if use_live {
             let live_list = app.live_editor_state().read(cx).list_state();
+            let editor_padding = app.config().layout.editor_padding;
+            let content_width = column.as_ref().map(|c| c.width);
+            let content_centered = column.as_ref().is_some_and(|c| c.centered);
             pane.child(
                 div()
-                    .w_full()
-                    .h_full()
+                    .absolute()
+                    .inset_0()
+                    .px(px(padding))
+                    .pt(px(editor_padding))
                     .flex()
-                    .when(
-                        column.as_ref().is_some_and(|column| column.centered),
-                        |row| row.justify_center(),
-                    )
+                    .when(content_centered, |row| row.justify_center())
                     .child({
-                        let mut column_el =
+                        let column_el =
                             div().h_full().debug_selector(|| "editor-column".to_owned());
-                        column_el = match column {
+                        match column.as_ref() {
                             Some(column) => column_el.w(px(column.width)),
                             None => column_el.w_full(),
-                        };
-                        column_el.child(
-                            div()
-                                .size_full()
-                                .debug_selector(|| "live-editor-view".to_owned())
-                                .child(
-                                    tuff_live::LiveEditor::new(app.live_editor_state().clone())
-                                        .caret_override(caret_offset),
-                                ),
-                        )
+                        }
                     }),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .debug_selector(|| "live-editor-view".to_owned())
+                    .child(
+                        tuff_live::LiveEditor::new(app.live_editor_state().clone())
+                            .caret_override(caret_offset)
+                            .content_padding(padding, editor_padding)
+                            .content_column(content_width, content_centered),
+                    ),
             )
             .child(
                 div()
@@ -170,147 +172,150 @@ impl Module for Editor {
                     .child(gpui_kit::base::Scrollbar::vertical(&live_list).viewport_from_layout()),
             )
         } else {
-            pane.child(
-                div()
-                    .w_full()
-                    .h_full()
-                    .flex()
-                    .when(
-                        column.as_ref().is_some_and(|column| column.centered),
-                        |row| row.justify_center(),
-                    )
-                    .child({
-                        let mut column_el =
-                            div().h_full().debug_selector(|| "editor-column".to_owned());
-                        column_el = match column {
-                            Some(column) => column_el.w(px(column.width)),
-                            None => column_el.w_full(),
-                        };
-                        column_el.child(
-                            Textarea::new(app.editor_state())
-                                .appearance(false)
-                                .bordered(false)
-                                .h_full()
-                                .font_family(ui.mono_font_family.clone())
-                                .text_size(px(ui.mono_font_size)),
-                        )
-                    }),
-            )
-            .child(
-                canvas(
-                    move |_, _, _| {},
-                    move |canvas_bounds, _, window, cx| {
-                        let state = editor_state.read(cx);
-                        if let Some((matches, current)) = find_highlight.as_ref() {
-                            for (ix, &(start, end)) in matches.iter().take(500).enumerate() {
-                                if let Some(bounds) = state.range_to_bounds(&(start..end)) {
-                                    if bounds.bottom() <= canvas_bounds.top()
-                                        || bounds.top() >= canvas_bounds.bottom()
-                                    {
-                                        continue;
-                                    }
-                                    let color = if ix == *current {
-                                        find_current_color
-                                    } else {
-                                        find_match_color
-                                    };
-                                    window.paint_quad(fill(bounds, color));
-                                }
-                            }
-                        }
-                        let Some(offset) = caret_offset else {
-                            return;
-                        };
-                        let Some(line_height) = state.line_height() else {
-                            return;
-                        };
-                        let value = state.value();
-                        let offset = offset.min(value.len());
-                        let end = offset
-                            + value[offset..]
-                                .chars()
-                                .next()
-                                .map(char::len_utf8)
-                                .unwrap_or(0);
-                        let (origin, width) = match state.range_to_bounds(&(offset..end)) {
-                            Some(bounds) => (bounds.origin, bounds.size.width),
-                            None => {
-                                // Empty lines have no laid-out glyph, so fall back
-                                // to the native caret position.
-                                let Some(geometry) = state.prepaint_caret_geometry() else {
-                                    return;
-                                };
-                                (geometry.cursor_bounds().origin, px(mono_size * 0.6))
-                            }
-                        };
-                        // A newline (or an empty line) has a zero-width glyph;
-                        // keep the caret a full cell wide in that case.
-                        let width = if width > px(1.) {
-                            width
-                        } else {
-                            px(mono_size * 0.6)
-                        };
-                        let block = Bounds {
-                            origin,
-                            size: size(width, line_height),
-                        };
-                        window.paint_quad(fill(block, caret_color));
-                        // The text input paints its own caret at the active
-                        // end of the selection, which in visual modes is one
-                        // character (or one line) past the Vim cursor. Cover
-                        // it with the colour that field would have without a
-                        // caret so only the block stays visible.
-                        if state.presentation().focus_handle().is_focused(window) {
-                            if let Some(geometry) = state.prepaint_caret_geometry() {
-                                let caret = geometry.cursor_bounds();
-                                let overlaps = caret.right() > block.left()
-                                    && caret.left() < block.right()
-                                    && caret.bottom() > block.top()
-                                    && caret.top() < block.bottom();
-                                if !overlaps {
-                                    let selection = state.selected_range();
-                                    let inside_selection = selection.start != selection.end
-                                        && state.is_selection_reversed();
-                                    let color = if inside_selection {
-                                        selection_color
-                                    } else {
-                                        editor_background
-                                    };
-                                    let mask = Bounds {
-                                        origin: caret.origin,
-                                        size: size(
-                                            caret.size.width.max(px(2.)),
-                                            geometry.line_height(),
-                                        ),
-                                    };
-                                    if mask.bottom() > canvas_bounds.top()
-                                        && mask.top() < canvas_bounds.bottom()
-                                    {
-                                        window.paint_quad(fill(mask, color));
-                                    }
-                                }
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .when_some(editor_scrollbar, |pane, scroll_ctx| {
-                pane.child(
+            pane.px(px(padding))
+                .pt(px(app.config().layout.editor_padding))
+                .child(
                     div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .bottom_0()
-                        .w(px(14.))
-                        .child(
-                            gpui_kit::base::Scrollbar::vertical(&scroll_ctx).viewport_from_layout(),
-                        ),
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .when(
+                            column.as_ref().is_some_and(|column| column.centered),
+                            |row| row.justify_center(),
+                        )
+                        .child({
+                            let mut column_el =
+                                div().h_full().debug_selector(|| "editor-column".to_owned());
+                            column_el = match column {
+                                Some(column) => column_el.w(px(column.width)),
+                                None => column_el.w_full(),
+                            };
+                            column_el.child(
+                                Textarea::new(app.editor_state())
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h_full()
+                                    .font_family(ui.mono_font_family.clone())
+                                    .text_size(px(ui.mono_font_size)),
+                            )
+                        }),
                 )
-            })
+                .child(
+                    canvas(
+                        move |_, _, _| {},
+                        move |canvas_bounds, _, window, cx| {
+                            let state = editor_state.read(cx);
+                            if let Some((matches, current)) = find_highlight.as_ref() {
+                                for (ix, &(start, end)) in matches.iter().take(500).enumerate() {
+                                    if let Some(bounds) = state.range_to_bounds(&(start..end)) {
+                                        if bounds.bottom() <= canvas_bounds.top()
+                                            || bounds.top() >= canvas_bounds.bottom()
+                                        {
+                                            continue;
+                                        }
+                                        let color = if ix == *current {
+                                            find_current_color
+                                        } else {
+                                            find_match_color
+                                        };
+                                        window.paint_quad(fill(bounds, color));
+                                    }
+                                }
+                            }
+                            let Some(offset) = caret_offset else {
+                                return;
+                            };
+                            let Some(line_height) = state.line_height() else {
+                                return;
+                            };
+                            let value = state.value();
+                            let offset = offset.min(value.len());
+                            let end = offset
+                                + value[offset..]
+                                    .chars()
+                                    .next()
+                                    .map(char::len_utf8)
+                                    .unwrap_or(0);
+                            let (origin, width) = match state.range_to_bounds(&(offset..end)) {
+                                Some(bounds) => (bounds.origin, bounds.size.width),
+                                None => {
+                                    // Empty lines have no laid-out glyph, so fall back
+                                    // to the native caret position.
+                                    let Some(geometry) = state.prepaint_caret_geometry() else {
+                                        return;
+                                    };
+                                    (geometry.cursor_bounds().origin, px(mono_size * 0.6))
+                                }
+                            };
+                            // A newline (or an empty line) has a zero-width glyph;
+                            // keep the caret a full cell wide in that case.
+                            let width = if width > px(1.) {
+                                width
+                            } else {
+                                px(mono_size * 0.6)
+                            };
+                            let block = Bounds {
+                                origin,
+                                size: size(width, line_height),
+                            };
+                            window.paint_quad(fill(block, caret_color));
+                            // The text input paints its own caret at the active
+                            // end of the selection, which in visual modes is one
+                            // character (or one line) past the Vim cursor. Cover
+                            // it with the colour that field would have without a
+                            // caret so only the block stays visible.
+                            if state.presentation().focus_handle().is_focused(window) {
+                                if let Some(geometry) = state.prepaint_caret_geometry() {
+                                    let caret = geometry.cursor_bounds();
+                                    let overlaps = caret.right() > block.left()
+                                        && caret.left() < block.right()
+                                        && caret.bottom() > block.top()
+                                        && caret.top() < block.bottom();
+                                    if !overlaps {
+                                        let selection = state.selected_range();
+                                        let inside_selection = selection.start != selection.end
+                                            && state.is_selection_reversed();
+                                        let color = if inside_selection {
+                                            selection_color
+                                        } else {
+                                            editor_background
+                                        };
+                                        let mask = Bounds {
+                                            origin: caret.origin,
+                                            size: size(
+                                                caret.size.width.max(px(2.)),
+                                                geometry.line_height(),
+                                            ),
+                                        };
+                                        if mask.bottom() > canvas_bounds.top()
+                                            && mask.top() < canvas_bounds.bottom()
+                                        {
+                                            window.paint_quad(fill(mask, color));
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .when_some(editor_scrollbar, |pane, scroll_ctx| {
+                    pane.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .w(px(14.))
+                            .child(
+                                gpui_kit::base::Scrollbar::vertical(&scroll_ctx)
+                                    .viewport_from_layout(),
+                            ),
+                    )
+                })
         };
 
         Some(

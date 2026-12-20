@@ -55,6 +55,7 @@ fn main() {
         has_image_widget: false,
         has_math_widget: false,
         code_fence_is_widget: false,
+        callout_labels: None,
     };
     let t1 = Instant::now();
     let mut total_bytes = 0usize;

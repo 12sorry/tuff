@@ -3111,3 +3111,257 @@ fn live_preview_renders_image_widget_and_opens_wikilink(cx: &mut TestAppContext)
         "emitting LinkClicked for [[beta]] must open beta.md"
     );
 }
+
+#[gpui::test]
+fn live_preview_shortcuts_and_inline_svg_widget(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("live-preview-svg-shortcuts");
+    let note = sandbox.seed_note(
+        "note.md",
+        "<svg width=\"64\" height=\"32\"><rect width=\"64\" height=\"32\"/></svg>\n\nBody\n",
+    );
+    let mut config = Config::default();
+    config.editor.vim = true;
+    config.editor.live_preview = true;
+    let (window, app) = open_focused(cx, config, &note);
+
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    // Inline `<svg>` renders natively in Live Preview.
+    let mut view = VisualTestContext::from_window(window, cx);
+    let svg_bounds = view.debug_bounds("live-svg-widget");
+    assert!(
+        svg_bounds.is_some_and(|b| b.size.width > px(16.) && b.size.height > px(16.)),
+        "live-svg-widget must render with non-zero bounds, got {svg_bounds:?}"
+    );
+    drop(view);
+
+    // Ctrl+Shift+E toggles Live Preview <-> Source Mode.
+    assert!(cx.read(|cx| app.read(cx).uses_live_editor()));
+    press(cx, window, "ctrl-shift-e");
+    frame(cx, window);
+    assert!(!cx.read(|cx| app.read(cx).uses_live_editor()));
+    press(cx, window, "ctrl-shift-e");
+    frame(cx, window);
+    assert!(cx.read(|cx| app.read(cx).uses_live_editor()));
+
+    // In Vim Normal mode, `Space E` and `Space l` toggle Live Preview.
+    press(cx, window, "space");
+    press(cx, window, "E");
+    frame(cx, window);
+    assert!(!cx.read(|cx| app.read(cx).uses_live_editor()));
+    press(cx, window, "space");
+    press(cx, window, "l");
+    frame(cx, window);
+    assert!(cx.read(|cx| app.read(cx).uses_live_editor()));
+
+    // `Ctrl+E` and `Space e` still toggle the sidebar.
+    let sidebar_before = cx.read(|cx| app.read(cx).sidebar_open());
+    press(cx, window, "ctrl-e");
+    frame(cx, window);
+    assert_ne!(cx.read(|cx| app.read(cx).sidebar_open()), sidebar_before);
+}
+
+#[gpui::test]
+fn live_editor_margin_drag_selects_text(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("live-margin-drag");
+    let text = "First line of text\nSecond line of text\nThird line of text\n";
+    let note = sandbox.seed_note("note.md", text);
+    let mut config = Config::default();
+    config.editor.live_preview = true;
+    config.layout.content_align = "center".to_owned();
+    config.layout.preview_max_width = 500.0;
+    let (window, app) = open_focused(cx, config, &note);
+    cx.simulate_window_resize(window, size(px(1400.), px(800.)));
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    let mut view = VisualTestContext::from_window(window, cx);
+    let pane = view.debug_bounds("editor-pane").expect("editor-pane drawn");
+    let col = view
+        .debug_bounds("editor-column")
+        .expect("editor-column drawn");
+    assert!(
+        col.left() > pane.left() + px(50.),
+        "centered column must leave a left margin: pane={pane:?}, col={col:?}"
+    );
+    drop(view);
+
+    let (line0_y, line1_y) = cx.read(|cx| {
+        let state = app.read(cx).live_editor_state().read(cx);
+        let geom = state.geometry_cache();
+        let geom = geom.borrow();
+        let g0 = geom.get(&0).expect("line 0 painted");
+        let g1 = geom.get(&1).expect("line 1 painted");
+        (g0.bounds.center().y, g1.bounds.center().y)
+    });
+
+    let margin_x = pane.left() + px(10.);
+    let mut view = VisualTestContext::from_window(window, cx);
+    view.simulate_mouse_down(
+        gpui::point(margin_x, line0_y),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    view.simulate_mouse_move(
+        gpui::point(margin_x + px(400.), line1_y),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        gpui::point(margin_x + px(400.), line1_y),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    drop(view);
+    frame(cx, window);
+
+    let sel = cx.read(|cx| app.read(cx).live_editor_state().read(cx).selected_range());
+    let second_start = text.find("Second").expect("second line start");
+    assert!(
+        !sel.is_empty() && sel.start < second_start && sel.end > second_start,
+        "margin drag should select from line 0 into line 1, got {sel:?} ({:?})",
+        &text[sel.clone()]
+    );
+}
+
+#[gpui::test]
+fn toolbar_new_tools_and_live_controls(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("toolbar-live-controls");
+    let note = sandbox.seed_note("note.md", "hello\n");
+    let mut config = Config::default();
+    config.editor.live_preview = true;
+    config.editor.live_reveal = mdpad_core::config::LiveReveal::Span;
+    let (window, app) = open_focused(cx, config, &note);
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    let mut view = VisualTestContext::from_window(window, cx);
+    let toolbar = view.debug_bounds("toolbar").expect("toolbar drawn");
+    let live_toggle = view
+        .debug_bounds("toolbar-live-toggle")
+        .expect("toolbar-live-toggle drawn");
+    let reveal_cycle = view
+        .debug_bounds("toolbar-reveal-cycle")
+        .expect("toolbar-reveal-cycle drawn");
+    drop(view);
+
+    assert!(
+        (toolbar.size.height.as_f32() - 40.0).abs() < 0.5,
+        "toolbar height changed: {toolbar:?}"
+    );
+    for (name, b) in [
+        ("toolbar-live-toggle", live_toggle),
+        ("toolbar-reveal-cycle", reveal_cycle),
+    ] {
+        assert!(
+            b.left() >= toolbar.left() - px(0.5)
+                && b.right() <= toolbar.right() + px(0.5)
+                && b.top() >= toolbar.top() - px(0.5)
+                && b.bottom() <= toolbar.bottom() + px(0.5),
+            "{name} outside toolbar: {b:?} not in {toolbar:?}"
+        );
+    }
+
+    // Apply each new FormatAction in Live Preview mode.
+    for (action, expected) in [
+        (mdpad_core::format::FormatAction::Strikethrough, "~~~~"),
+        (mdpad_core::format::FormatAction::Highlight, "===="),
+        (mdpad_core::format::FormatAction::TaskList, "- [ ] "),
+        (mdpad_core::format::FormatAction::Wikilink, "[[заметка]]"),
+        (mdpad_core::format::FormatAction::Callout, "> [!NOTE]"),
+        (mdpad_core::format::FormatAction::Table, "| Заголовок 1 |"),
+        (mdpad_core::format::FormatAction::Math, "$Заголовок 1$"),
+    ] {
+        cx.update_window(window, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.format(action, window, cx);
+            });
+        })
+        .expect("apply format action");
+        frame(cx, window);
+        let content = cx.read(|cx| app.read(cx).content().to_owned());
+        assert!(
+            content.contains(expected),
+            "action {action:?} did not insert {expected:?} into {content:?}"
+        );
+    }
+
+    // Cycle LiveReveal: Span -> Line -> Raw -> Span.
+    for next in [
+        mdpad_core::config::LiveReveal::Line,
+        mdpad_core::config::LiveReveal::Raw,
+        mdpad_core::config::LiveReveal::Span,
+    ] {
+        cx.update_window(window, |_, _, cx| {
+            app.update(cx, |app, cx| {
+                app.set_live_reveal(next, cx);
+            });
+        })
+        .expect("set live reveal");
+        frame(cx, window);
+        assert_eq!(cx.read(|cx| app.read(cx).config().editor.live_reveal), next);
+    }
+}
+
+#[gpui::test]
+fn live_editor_left_layout_respects_padding(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("live-left-padding");
+    let note = sandbox.seed_note("note.md", "Hello world\n");
+    let mut config = Config::default();
+    config.editor.live_preview = true;
+    config.layout.content_align = "left".to_owned();
+    config.layout.editor_padding = 16.0;
+    let (window, app) = open_focused(cx, config, &note);
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    let mut view = VisualTestContext::from_window(window, cx);
+    let pane = view.debug_bounds("editor-pane").expect("editor-pane drawn");
+    let col = view
+        .debug_bounds("editor-column")
+        .expect("editor-column drawn");
+    drop(view);
+
+    let text_x = cx.read(|cx| {
+        let state = app.read(cx).live_editor_state().read(cx);
+        let geom = state.geometry_cache();
+        let geom = geom.borrow();
+        let g = geom.get(&0).expect("line 0 painted");
+        g.text_origin.x.as_f32()
+    });
+    assert!(
+        (text_x - col.left().as_f32()).abs() <= 1.0,
+        "line 0 text_x={text_x} should match editor-column left={}",
+        col.left().as_f32()
+    );
+    assert!(
+        text_x >= pane.left().as_f32() + 15.0,
+        "left layout must respect editor_padding: text_x={text_x}, pane.left={}",
+        pane.left().as_f32()
+    );
+}

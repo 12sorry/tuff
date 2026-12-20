@@ -6,23 +6,46 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    div, fill, list, point, px, size, App, AvailableSpace, Bounds, Element, ElementId,
-    ElementInputHandler, Entity, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, SharedString, StrikethroughStyle, Styled, StyledText, TextAlign, TextRun,
-    UnderlineStyle, Window, WrappedLine,
+    div, fill, list, point, px, size, App, AvailableSpace, Bounds, DispatchPhase, Element,
+    ElementId, ElementInputHandler, Entity, Focusable, Font, FontStyle, FontWeight,
+    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Styled,
+    StyledText, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine,
 };
 
+use crate::highlight::CodeHighlightSpan;
 use crate::projection::{AtomKind, Bias, LineProjection, MapSegment};
 use crate::state::{LineGeometryCache, LiveEditorState, PaintedLineGeometry};
-use crate::syntax::{parse_table_cells, scan_inlines, InlineSpan, LineKind, TableAlign};
+use crate::syntax::{
+    parse_table_cells, scan_inlines, CalloutKind, InlineSpan, LineKind, TableAlign,
+};
 use crate::theme::LiveTheme;
+
+fn callout_color(kind: CalloutKind, theme: &LiveTheme) -> gpui_kit::Hsla {
+    let dark = theme.background.l < 0.5;
+    match (kind, dark) {
+        (CalloutKind::Note | CalloutKind::Info, true) => gpui_kit::rgb(0x6fa8dc).into(),
+        (CalloutKind::Note | CalloutKind::Info, false) => gpui_kit::rgb(0x286299).into(),
+        (CalloutKind::Tip, true) => gpui_kit::rgb(0x7cc48a).into(),
+        (CalloutKind::Tip, false) => gpui_kit::rgb(0x2c733a).into(),
+        (CalloutKind::Warning, true) => gpui_kit::rgb(0xe0b25a).into(),
+        (CalloutKind::Warning, false) => gpui_kit::rgb(0x9a6400).into(),
+        (CalloutKind::Caution, true) => gpui_kit::rgb(0xe06c75).into(),
+        (CalloutKind::Caution, false) => gpui_kit::rgb(0xb02a37).into(),
+        (CalloutKind::Important, true) => gpui_kit::rgb(0xb589d6).into(),
+        (CalloutKind::Important, false) => gpui_kit::rgb(0x6b3fa0).into(),
+        (CalloutKind::Quote, _) => theme.muted_marker,
+    }
+}
 
 /// Virtualized Obsidian-style live-preview Markdown editor element.
 pub struct LiveEditor {
     state: Entity<LiveEditorState>,
     caret_override: Option<usize>,
+    content_width: Option<f32>,
+    content_centered: bool,
+    padding_override: Option<(f32, f32)>,
 }
 
 impl LiveEditor {
@@ -31,6 +54,9 @@ impl LiveEditor {
         Self {
             state,
             caret_override: None,
+            content_width: None,
+            content_centered: false,
+            padding_override: None,
         }
     }
 
@@ -38,6 +64,20 @@ impl LiveEditor {
     /// inside an inclusive visual selection).
     pub fn caret_override(mut self, offset: Option<usize>) -> Self {
         self.caret_override = offset;
+        self
+    }
+
+    /// Constrain and optionally center the text column inside each virtualized line row
+    /// while keeping mouse capture, drag selection, and scrolling across the full editor pane.
+    pub fn content_column(mut self, width: Option<f32>, centered: bool) -> Self {
+        self.content_width = width;
+        self.content_centered = centered;
+        self
+    }
+
+    /// Override the horizontal and vertical padding applied inside the scrollable list.
+    pub fn content_padding(mut self, horizontal: f32, vertical: f32) -> Self {
+        self.padding_override = Some((horizontal, vertical));
         self
     }
 }
@@ -49,6 +89,9 @@ impl IntoElement for LiveEditor {
         LiveEditorRoot {
             state: self.state,
             caret_override: self.caret_override,
+            content_width: self.content_width,
+            content_centered: self.content_centered,
+            padding_override: self.padding_override,
         }
     }
 }
@@ -56,6 +99,9 @@ impl IntoElement for LiveEditor {
 pub struct LiveEditorRoot {
     state: Entity<LiveEditorState>,
     caret_override: Option<usize>,
+    content_width: Option<f32>,
+    content_centered: bool,
+    padding_override: Option<(f32, f32)>,
 }
 
 impl IntoElement for LiveEditorRoot {
@@ -86,10 +132,19 @@ impl Element for LiveEditorRoot {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let state_for_list = self.state.clone();
-        let (list_state, theme, focus_handle) = {
+        let (list_state, theme, focus_handle, hovered_link, root_bounds) = {
             self.state.update(cx, |s, _| s.sync_widget_revision());
             let s = self.state.read(cx);
-            (s.list_state(), s.theme().clone(), s.focus_handle(cx))
+            let hover = s
+                .hovered_link()
+                .map(|(url, is_wiki, pos)| (url.to_owned(), is_wiki, pos));
+            (
+                s.list_state(),
+                s.theme().clone(),
+                s.focus_handle(cx),
+                hover,
+                s.last_bounds,
+            )
         };
 
         let state_down = self.state.clone();
@@ -97,20 +152,37 @@ impl Element for LiveEditorRoot {
         let state_up = self.state.clone();
         let state_key = self.state.clone();
 
+        let (pad_x, pad_top, pad_bottom) = self
+            .padding_override
+            .map(|(x, y)| (x, y, y))
+            .unwrap_or((theme.padding_x, theme.padding_y, theme.padding_y));
+        let content_width = self.content_width;
+        let content_centered = self.content_centered;
+
         let caret_override = self.caret_override;
         let list_elem = list(list_state, move |line_ix, window, cx| {
-            render_line_row(&state_for_list, line_ix, caret_override, window, cx)
+            render_line_row(
+                &state_for_list,
+                line_ix,
+                caret_override,
+                content_width,
+                content_centered,
+                pad_x,
+                window,
+                cx,
+            )
         })
-        .size_full();
+        .size_full()
+        .pt(px(pad_top))
+        .pb(px(pad_bottom));
 
-        let mut container = div()
+        let mut root_div = div()
             .id("tuff-live-editor")
             .track_focus(&focus_handle)
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .px(px(theme.padding_x))
-            .py(px(theme.padding_y))
             .on_key_down(move |event, window, cx| {
                 state_key.update(cx, |s, cx| {
                     s.handle_key_down(event, window, cx);
@@ -122,16 +194,19 @@ impl Element for LiveEditorRoot {
                     let shift = event.modifiers.shift;
                     let open_link = event.modifiers.control || event.modifiers.platform;
                     let pos = event.position;
+                    let click_count = event.click_count;
                     state_down.update(cx, |s, cx| {
-                        s.mouse_down_with_open_link(pos, shift, open_link, window, cx);
+                        s.mouse_down_click(pos, shift, open_link, click_count, window, cx);
                     });
                 },
             )
             .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    let pos = event.position;
+                let pos = event.position;
+                let ctrl = event.modifiers.control || event.modifiers.platform;
+                let dragging = event.pressed_button == Some(MouseButton::Left);
+                if !dragging {
                     state_move.update(cx, |s, cx| {
-                        s.mouse_move(pos, cx);
+                        s.update_hover(pos, ctrl, cx);
                     });
                 }
             })
@@ -151,8 +226,41 @@ impl Element for LiveEditorRoot {
                     });
                 }
             })
-            .child(list_elem)
-            .into_any_element();
+            .child(list_elem);
+
+        if let Some((url, is_wikilink, screen_pos)) = hovered_link {
+            root_div = root_div.cursor_pointer();
+            let rel_x = (screen_pos.x - root_bounds.origin.x + px(12.))
+                .max(px(4.))
+                .min((root_bounds.size.width - px(240.)).max(px(4.)));
+            let rel_y = (screen_pos.y - root_bounds.origin.y + px(18.))
+                .max(px(4.))
+                .min((root_bounds.size.height - px(28.)).max(px(4.)));
+            let label = if is_wikilink {
+                format!("Ctrl+Click → [[{url}]]")
+            } else {
+                format!("Ctrl+Click → {url}")
+            };
+            root_div = root_div.child(
+                div()
+                    .absolute()
+                    .left(rel_x)
+                    .top(rel_y)
+                    .px(px(8.))
+                    .py(px(3.))
+                    .bg(theme.code_bg)
+                    .border_1()
+                    .border_color(theme.hr)
+                    .text_size(px((theme.font_size - 2.).max(10.)))
+                    .text_color(theme.foreground)
+                    .debug_selector(|| "live-link-tooltip".to_owned())
+                    .child(label),
+            );
+        } else {
+            root_div = root_div.cursor_text();
+        }
+
+        let mut container = root_div.into_any_element();
 
         let layout_id = container.request_layout(window, cx);
         (layout_id, container)
@@ -171,9 +279,14 @@ impl Element for LiveEditorRoot {
         self.state.update(cx, |s, _cx| {
             let width_changed = s.last_bounds.size.width > px(0.)
                 && (s.last_bounds.size.width - bounds.size.width).abs() > px(0.5);
+            let content_width_changed = match (s.last_content_width, self.content_width) {
+                (Some(a), Some(b)) => (a - b).abs() > 0.5,
+                (a, b) => a.is_some() != b.is_some(),
+            };
             s.last_bounds = bounds;
+            s.last_content_width = self.content_width;
             s.geometry_cache().borrow_mut().clear();
-            if width_changed {
+            if width_changed || content_width_changed {
                 s.list_state().remeasure();
             }
         });
@@ -198,14 +311,46 @@ impl Element for LiveEditorRoot {
             ElementInputHandler::new(bounds, self.state.clone()),
             cx,
         );
+        let state_drag_move = self.state.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Bubble || !state_drag_move.read(cx).is_dragging() {
+                return;
+            }
+            if event.pressed_button == Some(MouseButton::Left) {
+                let pos = event.position;
+                state_drag_move.update(cx, |s, cx| {
+                    s.mouse_move(pos, cx);
+                });
+            } else {
+                state_drag_move.update(cx, |s, cx| {
+                    s.mouse_up(cx);
+                });
+            }
+        });
+        let state_drag_up = self.state.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !state_drag_up.read(cx).is_dragging()
+            {
+                return;
+            }
+            state_drag_up.update(cx, |s, cx| {
+                s.mouse_up(cx);
+            });
+        });
         child.paint(window, cx);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_line_row(
     state: &Entity<LiveEditorState>,
     line_ix: usize,
     caret_override: Option<usize>,
+    content_width: Option<f32>,
+    content_centered: bool,
+    pad_x: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
@@ -223,6 +368,7 @@ fn render_line_row(
         doc_range,
         provider,
         fallback_width,
+        code_highlights,
     ) = {
         let s = state.read(cx);
         if line_ix >= s.buffer().line_count() {
@@ -231,12 +377,25 @@ fn render_line_row(
         let proj = s.projection_for_line(line_ix);
         let doc_range = proj.doc_range.clone();
         let theme = s.theme().clone();
-        let inner_w = s.last_bounds.size.width - px(theme.padding_x * 2.);
-        let fallback_width = if inner_w > px(40.) {
-            inner_w
+        let fallback_width = if let Some(col_w) = content_width {
+            px(col_w)
         } else {
-            window.viewport_size().width - px(theme.padding_x * 2.)
+            let inner_w = s.last_bounds.size.width - px(pad_x * 2.);
+            if inner_w > px(40.) {
+                inner_w
+            } else {
+                window.viewport_size().width - px(pad_x * 2.)
+            }
         };
+        let code_highlights =
+            if !proj.hide_entire_line && matches!(proj.kind, LineKind::CodeLine { .. }) {
+                match (s.code_highlighter(), s.code_line_language(line_ix)) {
+                    (Some(hl), Some(lang)) => hl.highlight_line(&lang, &proj.visual_text),
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
         (
             proj,
             theme,
@@ -251,6 +410,7 @@ fn render_line_row(
             doc_range,
             s.widget_provider().cloned(),
             fallback_width,
+            code_highlights,
         )
     };
     let extra_widget = provider.and_then(|p| {
@@ -267,10 +427,11 @@ fn render_line_row(
             let needs_code = matches!(line_syntax.kind, LineKind::CodeFence { .. })
                 && block_lang.is_some_and(|lang| p.handles_code_fence(lang));
             let needs_image = p.handles_images()
-                && line_syntax
-                    .inlines
-                    .iter()
-                    .any(|sp| matches!(sp, crate::syntax::InlineSpan::Image { .. }));
+                && (matches!(line_syntax.kind, LineKind::HtmlSvg { closed: true, .. })
+                    || line_syntax
+                        .inlines
+                        .iter()
+                        .any(|sp| matches!(sp, crate::syntax::InlineSpan::Image { .. })));
             if !needs_math && !needs_code && !needs_image {
                 None
             } else {
@@ -352,17 +513,34 @@ fn render_line_row(
         marked,
         search_matches,
         search_current,
+        code_highlights,
+    };
+
+    let wrap_row = |inner: gpui_kit::AnyElement| -> gpui_kit::AnyElement {
+        let mut row = div().w_full().px(px(pad_x)).flex();
+        if let Some(col_w) = content_width {
+            if content_centered {
+                row = row.justify_center();
+            }
+            row.child(div().w(px(col_w)).min_w(px(0.)).child(inner))
+                .into_any_element()
+        } else {
+            row.child(div().flex_1().min_w(px(0.)).child(inner))
+                .into_any_element()
+        }
     };
 
     if let Some((rows, alignments)) = table_data {
         let table_el = render_gfm_table(state, rows, &alignments, &table_theme);
-        return div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(line_elem)
-            .child(table_el)
-            .into_any_element();
+        return wrap_row(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(line_elem)
+                .child(table_el)
+                .into_any_element(),
+        );
     }
 
     if let Some(widget) = extra_widget {
@@ -380,15 +558,17 @@ fn render_line_row(
         } else {
             widget
         };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(line_elem)
-            .child(widget_el)
-            .into_any_element()
+        wrap_row(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(line_elem)
+                .child(widget_el)
+                .into_any_element(),
+        )
     } else {
-        line_elem.into_any_element()
+        wrap_row(line_elem.into_any_element())
     }
 }
 
@@ -551,7 +731,8 @@ fn render_table_cell(raw: &str, theme: &LiveTheme, is_header: bool) -> gpui_kit:
             }
             InlineSpan::Code { content, .. } => {
                 let s = plain.len();
-                plain.push_str(&raw[content]);
+                let unescaped = raw[content].replace(r"\|", "|");
+                plain.push_str(&unescaped);
                 push_hl(
                     &mut highlights,
                     s..plain.len(),
@@ -697,6 +878,7 @@ struct LiveLineElement {
     marked: Option<Range<usize>>,
     search_matches: Vec<Range<usize>>,
     search_current: Option<usize>,
+    code_highlights: Vec<CodeHighlightSpan>,
 }
 
 struct LinePrepaint {
@@ -730,18 +912,20 @@ impl LiveLineElement {
             LineKind::ListItem { indent, .. } | LineKind::TaskItem { indent, .. } => {
                 (*indent as f32) * 8.0
             }
+            LineKind::CalloutHeader { .. } | LineKind::CalloutBody { .. } => 14.0,
             LineKind::CodeLine { .. }
             | LineKind::CodeFence { .. }
             | LineKind::MathFence { .. }
             | LineKind::MathLine { .. }
             | LineKind::MathSingleLine { .. }
-            | LineKind::TableRow { .. } => 12.0,
+            | LineKind::TableRow { .. }
+            | LineKind::HtmlSvg { .. } => 12.0,
             _ => 0.0,
         }
     }
 
     fn right_pad_px(&self) -> f32 {
-        if self.proj.code_block.is_some() {
+        if self.proj.code_block.is_some() || self.proj.callout.is_some() {
             12.0
         } else {
             0.0
@@ -753,6 +937,11 @@ impl LiveLineElement {
             (
                 if edge.is_first_visible { 6.0 } else { 0.0 },
                 if edge.is_last_visible { 6.0 } else { 0.0 },
+            )
+        } else if let Some(co) = &self.proj.callout {
+            (
+                if co.is_first { 6.0 } else { 0.0 },
+                if co.is_last { 6.0 } else { 0.0 },
             )
         } else {
             (0.0, 0.0)
@@ -800,6 +989,8 @@ fn styled_text_run(
     };
     let color = if style.muted_marker {
         theme.muted_marker
+    } else if let Some(ck) = style.callout_accent {
+        callout_color(ck, theme)
     } else if style.link {
         theme.link
     } else if style.code {
@@ -852,6 +1043,7 @@ fn shape_line_for(
     theme: &LiveTheme,
     font_size: f32,
     wrap_width: Pixels,
+    code_highlights: &[CodeHighlightSpan],
     window: &mut Window,
 ) -> (WrappedLine, Pixels) {
     let line_height = px(theme.line_height_for(font_size));
@@ -883,6 +1075,51 @@ fn shape_line_for(
             strikethrough: None,
         };
         (SharedString::from(" "), vec![run])
+    } else if !code_highlights.is_empty() {
+        let total = proj.visual_text.len();
+        let mut runs = Vec::with_capacity(code_highlights.len() * 2 + 1);
+        let mut cursor = 0usize;
+        let mono_run = |len: usize, color: gpui_kit::Hsla, bold: bool, italic: bool| TextRun {
+            len,
+            font: Font {
+                family: theme.mono_font_family.clone().into(),
+                features: Default::default(),
+                fallbacks: None,
+                weight: if bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+                style: if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        for span in code_highlights {
+            let start = span.range.start.max(cursor).min(total);
+            let end = span.range.end.max(start).min(total);
+            if !proj.visual_text.is_char_boundary(start) || !proj.visual_text.is_char_boundary(end)
+            {
+                continue;
+            }
+            if start > cursor {
+                runs.push(mono_run(start - cursor, theme.code_fg, false, false));
+            }
+            if end > start {
+                runs.push(mono_run(end - start, span.color, span.bold, span.italic));
+                cursor = end;
+            }
+        }
+        if cursor < total {
+            runs.push(mono_run(total - cursor, theme.code_fg, false, false));
+        }
+        (SharedString::from(proj.visual_text.clone()), runs)
     } else {
         let mut runs = Vec::with_capacity(proj.styled_spans.len().max(1));
         let mut cursor = 0usize;
@@ -979,6 +1216,7 @@ impl Element for LiveLineElement {
         let fallback_width = self.fallback_width.max(px(120.));
         let proj = self.proj.clone();
         let theme = self.theme.clone();
+        let code_highlights = self.code_highlights.clone();
         let cache = measured.clone();
 
         let layout_id = window.request_measured_layout(
@@ -992,8 +1230,14 @@ impl Element for LiveLineElement {
                     })
                     .unwrap_or(fallback_width);
                 let wrap_width = (row_w - px(indent_px + right_pad_px)).max(px(40.));
-                let (wrapped, line_height) =
-                    shape_line_for(&proj, &theme, font_size, wrap_width, window);
+                let (wrapped, line_height) = shape_line_for(
+                    &proj,
+                    &theme,
+                    font_size,
+                    wrap_width,
+                    &code_highlights,
+                    window,
+                );
                 let height =
                     wrapped.size(line_height).height + px(top_pad + bottom_pad) + extra_bottom;
                 *cache.borrow_mut() = Some((wrap_width, wrapped, line_height));
@@ -1029,7 +1273,14 @@ impl Element for LiveLineElement {
             Some((cached_w, wrapped, line_height)) if (cached_w - wrap_width).abs() < px(0.5) => {
                 (wrapped, line_height)
             }
-            _ => shape_line_for(&self.proj, &self.theme, font_size, wrap_width, window),
+            _ => shape_line_for(
+                &self.proj,
+                &self.theme,
+                font_size,
+                wrap_width,
+                &self.code_highlights,
+                window,
+            ),
         };
 
         // Compute clickable checkbox hitbox if this is a task item.
@@ -1099,6 +1350,39 @@ impl Element for LiveLineElement {
         let Some(data) = prepaint.as_ref() else {
             return;
         };
+
+        // Obsidian callout background, 3px colored left bar, and subtle frame borders.
+        if let Some(co) = &self.proj.callout {
+            let accent = callout_color(co.kind, &self.theme);
+            let border = accent.opacity(0.28);
+            window.paint_quad(fill(bounds, accent.opacity(0.11)));
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin, size(px(3.), bounds.size.height)),
+                accent,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.right() - px(1.), bounds.origin.y),
+                    size(px(1.), bounds.size.height),
+                ),
+                border,
+            ));
+            if co.is_first {
+                window.paint_quad(fill(
+                    Bounds::new(bounds.origin, size(bounds.size.width, px(1.))),
+                    border,
+                ));
+            }
+            if co.is_last {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, bounds.bottom() - px(1.)),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    border,
+                ));
+            }
+        }
 
         // Code block background, subtle 1px frame border, and optional language badge.
         if let Some(edge) = &self.proj.code_block {

@@ -7,6 +7,60 @@ use std::ops::Range;
 
 use crate::buffer::TextBuffer;
 
+/// Obsidian-style callout category parsed from `> [!TYPE]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutKind {
+    Note,
+    Tip,
+    Warning,
+    Caution,
+    Info,
+    Important,
+    Quote,
+}
+
+impl CalloutKind {
+    /// Parse a callout tag name (case-insensitive).
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.to_ascii_lowercase().as_str() {
+            "note" => Some(Self::Note),
+            "tip" | "hint" => Some(Self::Tip),
+            "warning" | "warn" => Some(Self::Warning),
+            "caution" | "danger" | "error" | "bug" => Some(Self::Caution),
+            "info" | "todo" => Some(Self::Info),
+            "important" | "abstract" | "summary" => Some(Self::Important),
+            "quote" | "cite" => Some(Self::Quote),
+            _ => None,
+        }
+    }
+
+    /// Default uppercase English label shown when the callout header has no custom title.
+    pub fn default_title(self) -> &'static str {
+        match self {
+            Self::Note => "NOTE",
+            Self::Tip => "TIP",
+            Self::Warning => "WARNING",
+            Self::Caution => "CAUTION",
+            Self::Info => "INFO",
+            Self::Important => "IMPORTANT",
+            Self::Quote => "QUOTE",
+        }
+    }
+
+    /// Default uppercase Russian label shown when the callout header has no custom title.
+    pub fn default_title_ru(self) -> &'static str {
+        match self {
+            Self::Note => "ЗАМЕТКА",
+            Self::Tip => "СОВЕТ",
+            Self::Warning => "ПРЕДУПРЕЖДЕНИЕ",
+            Self::Caution => "ОСТОРОЖНО",
+            Self::Info => "ИНФО",
+            Self::Important => "ВАЖНО",
+            Self::Quote => "ЦИТАТА",
+        }
+    }
+}
+
 /// Column alignment for a GFM pipe table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableAlign {
@@ -82,6 +136,30 @@ pub enum LineKind {
         row_index: usize,
         /// Column alignments parsed from the delimiter row.
         alignments: Vec<TableAlign>,
+    },
+    CalloutHeader {
+        kind: CalloutKind,
+        /// Byte range of the quote prefix (`> `).
+        prefix: Range<usize>,
+        /// Byte range of `[!TYPE]` (plus optional `+`/`-` and trailing space before title).
+        tag: Range<usize>,
+        /// Optional custom title byte range on the header line.
+        title: Option<Range<usize>>,
+        /// Logical line range (start..end exclusive) of the entire callout.
+        block_lines: Range<usize>,
+    },
+    CalloutBody {
+        kind: CalloutKind,
+        /// Byte range of the quote prefix (`> `).
+        prefix: Range<usize>,
+        /// Logical line range (start..end exclusive) of the entire callout.
+        block_lines: Range<usize>,
+    },
+    HtmlSvg {
+        /// Logical line range (start..end exclusive) of the `<svg>...</svg>` block.
+        block_lines: Range<usize>,
+        /// True when a matching `</svg>` closing tag was found.
+        closed: bool,
     },
 }
 
@@ -203,6 +281,7 @@ impl DocumentSyntax {
 
         let mut fence: Option<FenceState> = None;
         let mut math_fence_start: Option<usize> = None;
+        let mut svg_start: Option<usize> = None;
 
         for line_ix in 0..count {
             let doc_range = buffer.line_range(line_ix);
@@ -291,6 +370,41 @@ impl DocumentSyntax {
                 continue;
             }
 
+            if let Some(start_line) = svg_start {
+                if text.contains("</svg>") {
+                    let block_lines = start_line..(line_ix + 1);
+                    for patch in &mut lines[start_line..line_ix] {
+                        if let LineKind::HtmlSvg {
+                            block_lines: bl,
+                            closed,
+                        } = &mut patch.kind
+                        {
+                            *bl = block_lines.clone();
+                            *closed = true;
+                        }
+                    }
+                    lines.push(LineSyntax {
+                        doc_range,
+                        kind: LineKind::HtmlSvg {
+                            block_lines,
+                            closed: true,
+                        },
+                        inlines: Vec::new(),
+                    });
+                    svg_start = None;
+                } else {
+                    lines.push(LineSyntax {
+                        doc_range,
+                        kind: LineKind::HtmlSvg {
+                            block_lines: start_line..(line_ix + 1),
+                            closed: false,
+                        },
+                        inlines: Vec::new(),
+                    });
+                }
+                continue;
+            }
+
             if let Some((marker_byte, marker_len, info)) =
                 parse_opening_fence(text, doc_range.start)
             {
@@ -329,6 +443,28 @@ impl DocumentSyntax {
                         is_closing: false,
                         block_lines: line_ix..(line_ix + 1),
                         closed: false,
+                    },
+                    inlines: Vec::new(),
+                });
+                continue;
+            }
+
+            let trimmed = text.trim_start();
+            if trimmed.starts_with("<svg")
+                && trimmed
+                    .as_bytes()
+                    .get(4)
+                    .is_some_and(|b| matches!(b, b' ' | b'>' | b'\t'))
+            {
+                let closed = text.contains("</svg>");
+                if !closed {
+                    svg_start = Some(line_ix);
+                }
+                lines.push(LineSyntax {
+                    doc_range,
+                    kind: LineKind::HtmlSvg {
+                        block_lines: line_ix..(line_ix + 1),
+                        closed,
                     },
                     inlines: Vec::new(),
                 });
@@ -405,6 +541,67 @@ impl DocumentSyntax {
             }
         }
 
+        // If an inline `<svg` block is unclosed at EOF, keep `closed = false` so content stays visible.
+        if let Some(start_line) = svg_start {
+            let block_lines = start_line..count;
+            for patch in &mut lines[start_line..count] {
+                if let LineKind::HtmlSvg {
+                    block_lines: bl,
+                    closed,
+                } = &mut patch.kind
+                {
+                    *bl = block_lines.clone();
+                    *closed = false;
+                }
+            }
+        }
+
+        // Post-pass: group Obsidian callouts (`> [!NOTE] Optional title` + following `> ...` lines).
+        let mut c_ix = 0usize;
+        while c_ix < count {
+            let parsed_callout = match &lines[c_ix].kind {
+                LineKind::Quote { depth: 1, prefix } => {
+                    parse_callout_header(buffer.as_str(), &lines[c_ix].doc_range, prefix)
+                }
+                _ => None,
+            };
+            if let Some((kind, prefix, tag, title)) = parsed_callout {
+                let mut end = c_ix + 1;
+                while end < count {
+                    if matches!(lines[end].kind, LineKind::Quote { depth: 1, .. }) {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let block_lines = c_ix..end;
+                let title_inlines = title
+                    .as_ref()
+                    .map(|tr| scan_inlines(&buffer.as_str()[tr.clone()], tr.start))
+                    .unwrap_or_default();
+                lines[c_ix].kind = LineKind::CalloutHeader {
+                    kind,
+                    prefix,
+                    tag,
+                    title,
+                    block_lines: block_lines.clone(),
+                };
+                lines[c_ix].inlines = title_inlines;
+                for body_line in &mut lines[(c_ix + 1)..end] {
+                    if let LineKind::Quote { prefix: bp, .. } = body_line.kind.clone() {
+                        body_line.kind = LineKind::CalloutBody {
+                            kind,
+                            prefix: bp,
+                            block_lines: block_lines.clone(),
+                        };
+                    }
+                }
+                c_ix = end;
+                continue;
+            }
+            c_ix += 1;
+        }
+
         // Post-pass: group consecutive GFM pipe-table lines (`header`, `| --- |`, `body...`).
         let mut i = 0usize;
         while i + 1 < count {
@@ -445,6 +642,48 @@ impl DocumentSyntax {
 
         Self { lines }
     }
+}
+
+fn parse_callout_header(
+    full_text: &str,
+    doc_range: &Range<usize>,
+    prefix: &Range<usize>,
+) -> Option<(
+    CalloutKind,
+    Range<usize>,
+    Range<usize>,
+    Option<Range<usize>>,
+)> {
+    let rest_start = prefix.end;
+    let rest = full_text.get(rest_start..doc_range.end)?;
+    if !rest.starts_with("[!") {
+        return None;
+    }
+    let close = rest.find(']')?;
+    let raw_tag = &rest[2..close];
+    if raw_tag.is_empty() || !raw_tag.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let kind = CalloutKind::from_tag(raw_tag)?;
+    let mut after_close = close + 1;
+    // Allow Obsidian fold marker (`+` / `-`) right after `]`.
+    if rest
+        .as_bytes()
+        .get(after_close)
+        .is_some_and(|b| matches!(*b, b'+' | b'-'))
+    {
+        after_close += 1;
+    }
+    let tail = &rest[after_close..];
+    let title_lead = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+    let title_trimmed = tail.trim();
+    let (tag_end, title) = if title_trimmed.is_empty() {
+        (doc_range.end, None)
+    } else {
+        let t_start = rest_start + after_close + title_lead;
+        (t_start, Some(t_start..(t_start + title_trimmed.len())))
+    };
+    Some((kind, prefix.clone(), rest_start..tag_end, title))
 }
 
 /// Split a GFM pipe-table row into trimmed cell UTF-8 byte ranges relative to `base`.

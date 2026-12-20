@@ -34,6 +34,7 @@ mod oracle {
             FormatAction::Heading => toggle_heading(text, from, to),
             FormatAction::Quote => toggle_prefix(text, from, to, "> "),
             FormatAction::List => toggle_prefix(text, from, to, "- "),
+            _ => unreachable!("oracle only covers the original 9 actions"),
         };
         byte_range(text, result)
     }

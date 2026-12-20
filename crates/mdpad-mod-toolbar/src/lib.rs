@@ -3,6 +3,7 @@ use gpui_kit::component::theme::Theme;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use mdpad_core::config::LiveReveal;
 use mdpad_core::format::FormatAction;
 use mdpad_core::i18n::Lang;
 use mdpad_core::icons::Icon;
@@ -27,6 +28,16 @@ fn entry(
             Icon::Italic,
             format!("{} ({})", lang.t("Курсив", "Italic"), keymap.italic),
         ),
+        "strikethrough" => (
+            FormatAction::Strikethrough,
+            Icon::Strikethrough,
+            lang.t("Зачёркнутый", "Strikethrough").to_owned(),
+        ),
+        "highlight" => (
+            FormatAction::Highlight,
+            Icon::Highlight,
+            lang.t("Выделение маркером", "Highlight").to_owned(),
+        ),
         "heading" => (
             FormatAction::Heading,
             Icon::Heading,
@@ -36,6 +47,11 @@ fn entry(
             FormatAction::Link,
             Icon::Link,
             format!("{} ({})", lang.t("Ссылка", "Link"), keymap.link),
+        ),
+        "wikilink" => (
+            FormatAction::Wikilink,
+            Icon::Wikilink,
+            lang.t("Вики-ссылка [[...]]", "Wikilink [[...]]").to_owned(),
         ),
         "code" => (
             FormatAction::Code,
@@ -47,15 +63,37 @@ fn entry(
             Icon::Quote,
             lang.t("Цитата", "Quote").to_owned(),
         ),
+        "callout" => (
+            FormatAction::Callout,
+            Icon::Callout,
+            lang.t("Выноска (> [!NOTE])", "Callout (> [!NOTE])")
+                .to_owned(),
+        ),
         "list" => (
             FormatAction::List,
             Icon::List,
             lang.t("Список", "List").to_owned(),
         ),
+        "task" => (
+            FormatAction::TaskList,
+            Icon::Task,
+            lang.t("Список задач (- [ ])", "Task list (- [ ])")
+                .to_owned(),
+        ),
         "code_block" => (
             FormatAction::CodeBlock,
             Icon::CodeBlock,
             lang.t("Блок кода", "Code block").to_owned(),
+        ),
+        "math" => (
+            FormatAction::Math,
+            Icon::Math,
+            lang.t("Формула ($ / $$)", "Math ($ / $$)").to_owned(),
+        ),
+        "table" => (
+            FormatAction::Table,
+            Icon::Table,
+            lang.t("Таблица GFM", "GFM Table").to_owned(),
         ),
         "rule" => (
             FormatAction::Rule,
@@ -112,6 +150,8 @@ impl Module for Toolbar {
         let border = mdpad_core::theme::color(&config.styles.toolbar.border, colors.border);
         let keymap = config.keymap.clone();
         let items = config.toolbar.items.clone();
+        let live_preview = config.editor.live_preview;
+        let live_reveal = config.editor.live_reveal;
         let mut children: Vec<AnyElement> = Vec::new();
 
         for id in items {
@@ -142,9 +182,86 @@ impl Module for Toolbar {
             );
         }
 
+        let live_label = if live_preview { "LIVE" } else { "SRC" };
+        let live_color = if live_preview {
+            colors.primary
+        } else {
+            colors.muted_foreground
+        };
+        let live_tooltip = format!(
+            "{} ({})",
+            lang.t("Live Preview / Исходный код", "Live Preview / Source Mode",),
+            keymap.toggle_live_preview
+        );
+        let mut controls: Vec<AnyElement> = vec![Button::new("toolbar-live-toggle")
+            .ghost()
+            .small()
+            .tooltip(live_tooltip)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(live_color)
+                    .debug_selector(|| "toolbar-live-toggle".to_owned())
+                    .child(live_label),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_live_preview(cx);
+                this.restore_editor_focus(window, cx);
+            }))
+            .into_any_element()];
+
+        if live_preview {
+            let (reveal_label, next_reveal, reveal_tooltip) = match live_reveal {
+                LiveReveal::Span => (
+                    "SPAN",
+                    LiveReveal::Line,
+                    lang.t(
+                        "Раскрытие разметки: по фрагменту (нажмите для строки)",
+                        "Syntax reveal: per span (click for line)",
+                    ),
+                ),
+                LiveReveal::Line => (
+                    "LINE",
+                    LiveReveal::Raw,
+                    lang.t(
+                        "Раскрытие разметки: вся строка (нажмите для исходника)",
+                        "Syntax reveal: per line (click for raw)",
+                    ),
+                ),
+                LiveReveal::Raw => (
+                    "RAW",
+                    LiveReveal::Span,
+                    lang.t(
+                        "Раскрытие разметки: всегда исходник (нажмите для фрагмента)",
+                        "Syntax reveal: always raw (click for span)",
+                    ),
+                ),
+            };
+            controls.push(
+                Button::new("toolbar-reveal-cycle")
+                    .ghost()
+                    .small()
+                    .tooltip(reveal_tooltip)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .debug_selector(|| "toolbar-reveal-cycle".to_owned())
+                            .child(reveal_label),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_live_reveal(next_reveal, cx);
+                        this.restore_editor_focus(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
         Some(
             div()
                 .h(px(height))
+                .min_w(px(0.))
+                .overflow_hidden()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -155,7 +272,25 @@ impl Module for Toolbar {
                 .debug_selector(|| "toolbar".into())
                 .when(at_bottom, |bar| bar.border_t_1().border_color(border))
                 .when(!at_bottom, |bar| bar.border_b_1().border_color(border))
-                .children(children)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(children),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl(px(4.))
+                        .children(controls),
+                )
                 .into_any_element(),
         )
     }

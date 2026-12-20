@@ -16,14 +16,25 @@ Built around a single canonical UTF-8 buffer and a pure-Rust bidirectional proje
   - `PerLine` — reveal all inline syntax on the active line (including links, wikilinks, highlights).
   - `AlwaysRaw` — source mode (all markers visible and dimmed).
 - **Editing & UX**:
+  - Built-in optional **Undo/Redo** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, toggleable via `set_builtin_history(false)` when a host manages its own history).
+  - Double-click (word, Cyrillic/UTF-8 aware) and triple-click (line) mouse selection.
+  - `PageUp` / `PageDown` (with `Shift`), `Ctrl+Delete` (delete word forward), smart `Enter` list/task continuation (and empty-item exit), `Tab` / `Shift+Tab` list indent/outdent (`set_smart_lists`).
   - `read-until-focus` latch (inactive document renders cleanly until focused once).
   - Mouse-drag freeze (syntax does not shift under the pointer while selecting).
   - IME composing guard (`EntityInputHandler`, full UTF-8 <-> UTF-16 conversion for Cyrillic/CJK/emoji).
   - Search-aware reveal (`set_search_highlights`).
   - Soft-wrap measured layout (`request_measured_layout` with per-frame `WrappedLine` cache).
+  - Pluggable code highlighting (`CodeHighlighter` trait) with a built-in zero-dependency `BasicCodeHighlighter` (Rust, Python, JS/TS, Go, C/C++, Shell, SQL, JSON/TOML/YAML).
   - Host modal-editor primitives (`set_readonly`, `set_block_cursor`, `set_selections`, `caret_override`, `scroll_to_line_align`, `visible_line_range`).
 - **Extensible block widgets (`BlockWidgetProvider`)**:
   - Hosts can plug in images, WASM math renderers, diagrams, or custom fenced code block widgets with async `widget_revision()` invalidation and click/keyboard unfolding.
+
+## Installation (from workspace git repo)
+
+```toml
+[dependencies]
+tuff-live = { git = "https://github.com/12sorry/tuff", package = "tuff-live" }
+```
 
 ## Quickstart
 

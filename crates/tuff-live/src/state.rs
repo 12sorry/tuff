@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     point, px, size, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle,
@@ -22,10 +23,21 @@ pub enum ScrollAlign {
 }
 
 use crate::buffer::TextBuffer;
+use crate::highlight::{BasicCodeHighlighter, CodeHighlighter};
 use crate::projection::{project_line, Bias, LineProjection, ProjectionContext, RevealPolicy};
-use crate::syntax::DocumentSyntax;
+use crate::syntax::{DocumentSyntax, LineKind};
 use crate::theme::LiveTheme;
 use crate::widget::{BlockWidgetProvider, LiveEvent};
+
+const HISTORY_LIMIT: usize = 200;
+const HISTORY_GROUP_WINDOW: Duration = Duration::from_millis(500);
+
+#[derive(Clone)]
+struct HistorySnapshot {
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
+}
 
 /// Cached shaping/layout geometry for a painted logical line.
 #[derive(Clone)]
@@ -63,11 +75,21 @@ pub struct LiveEditorState {
     readonly: bool,
     search_matches: Vec<Range<usize>>,
     search_current: Option<usize>,
+    hovered_link: Option<(String, bool, Point<Pixels>)>,
     widget_provider: Option<Arc<dyn BlockWidgetProvider>>,
     last_widget_revision: u64,
+    code_highlighter: Option<Arc<dyn CodeHighlighter>>,
+    custom_highlighter: bool,
+    builtin_history: bool,
+    smart_lists: bool,
+    undo_stack: Vec<HistorySnapshot>,
+    redo_stack: Vec<HistorySnapshot>,
+    last_history_at: Option<Instant>,
     geometry: LineGeometryCache,
     /// Last document-level bounds painted by the root editor element.
     pub(crate) last_bounds: Bounds<Pixels>,
+    /// Last content column width override passed to `LiveEditor`.
+    pub(crate) last_content_width: Option<f32>,
     /// Cached projection generation incremented on edits/config changes.
     revision: u64,
     projection_cache: RefCell<(u64, HashMap<usize, Arc<LineProjection>>)>,
@@ -87,12 +109,15 @@ impl LiveEditorState {
         let buffer = TextBuffer::new(initial_text);
         let syntax = DocumentSyntax::parse(&buffer);
         let list_state = ListState::new(buffer.line_count(), ListAlignment::Top, px(240.));
+        let theme = LiveTheme::default();
+        let code_highlighter: Option<Arc<dyn CodeHighlighter>> =
+            Some(Arc::new(BasicCodeHighlighter::from_theme(&theme)));
         Self {
             buffer,
             syntax,
             list_state,
             focus_handle: cx.focus_handle(),
-            theme: LiveTheme::default(),
+            theme,
             reveal_policy: RevealPolicy::PerSpan,
             selection: 0..0,
             selection_reversed: false,
@@ -105,10 +130,19 @@ impl LiveEditorState {
             readonly: false,
             search_matches: Vec::new(),
             search_current: None,
+            hovered_link: None,
             widget_provider: None,
             last_widget_revision: 0,
+            code_highlighter,
+            custom_highlighter: false,
+            builtin_history: true,
+            smart_lists: true,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_history_at: None,
             geometry: Rc::new(RefCell::new(HashMap::new())),
             last_bounds: Bounds::default(),
+            last_content_width: None,
             revision: 0,
             projection_cache: RefCell::new((0, HashMap::new())),
         }
@@ -147,8 +181,150 @@ impl LiveEditorState {
     /// Update the active theme and remeasure visible lines.
     pub fn set_theme(&mut self, theme: LiveTheme, cx: &mut Context<Self>) {
         self.theme = theme;
+        if !self.custom_highlighter {
+            self.code_highlighter = Some(Arc::new(BasicCodeHighlighter::from_theme(&self.theme)));
+        }
         self.bump_revision();
         self.list_state.remeasure();
+        cx.notify();
+    }
+
+    /// Enable or disable the built-in Undo/Redo stack (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`).
+    ///
+    /// Hosts with their own unified history (like `mdpad` with Vim) should pass `false`.
+    pub fn set_builtin_history(&mut self, enabled: bool) {
+        self.builtin_history = enabled;
+        if !enabled {
+            self.clear_history();
+        }
+    }
+
+    /// Enable or disable smart list/checkbox continuation on `Enter` and `Tab` indenting.
+    pub fn set_smart_lists(&mut self, enabled: bool) {
+        self.smart_lists = enabled;
+    }
+
+    /// Clear built-in Undo/Redo history.
+    pub fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_history_at = None;
+    }
+
+    /// Install a custom syntax highlighter for fenced code blocks (or `None` to disable).
+    pub fn set_code_highlighter(
+        &mut self,
+        highlighter: Option<Arc<dyn CodeHighlighter>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.custom_highlighter = true;
+        self.code_highlighter = highlighter;
+        self.bump_revision();
+        self.list_state.remeasure();
+        cx.notify();
+    }
+
+    /// Borrow the active code highlighter, if any.
+    pub fn code_highlighter(&self) -> Option<&Arc<dyn CodeHighlighter>> {
+        self.code_highlighter.as_ref()
+    }
+
+    /// Return the first info-string language token for a fenced `CodeLine`.
+    pub fn code_line_language(&self, line_ix: usize) -> Option<String> {
+        let syn = self.syntax.lines.get(line_ix)?;
+        let LineKind::CodeLine { block_lines } = &syn.kind else {
+            return None;
+        };
+        let open = self.syntax.lines.get(block_lines.start)?;
+        let LineKind::CodeFence {
+            info: Some(range), ..
+        } = &open.kind
+        else {
+            return None;
+        };
+        self.buffer
+            .slice(range.clone())
+            .split_whitespace()
+            .next()
+            .map(str::to_owned)
+    }
+
+    /// Undo the last edit using the built-in history stack.
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.readonly || !self.builtin_history {
+            return false;
+        }
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(self.snapshot());
+        if self.redo_stack.len() > HISTORY_LIMIT {
+            self.redo_stack.remove(0);
+        }
+        self.restore_snapshot(prev, cx);
+        true
+    }
+
+    /// Redo the last undone edit using the built-in history stack.
+    pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.readonly || !self.builtin_history {
+            return false;
+        }
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(self.snapshot());
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.restore_snapshot(next, cx);
+        true
+    }
+
+    fn snapshot(&self) -> HistorySnapshot {
+        HistorySnapshot {
+            text: self.buffer.as_str().to_owned(),
+            selection: self.selection.clone(),
+            reversed: self.selection_reversed,
+        }
+    }
+
+    fn record_history(&mut self, force: bool) {
+        if !self.builtin_history {
+            return;
+        }
+        let now = Instant::now();
+        let should_push = force
+            || self.undo_stack.is_empty()
+            || self
+                .last_history_at
+                .is_none_or(|at| now.duration_since(at) > HISTORY_GROUP_WINDOW);
+        if should_push {
+            self.undo_stack.push(self.snapshot());
+            if self.undo_stack.len() > HISTORY_LIMIT {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.redo_stack.clear();
+        self.last_history_at = if force { None } else { Some(now) };
+    }
+
+    fn restore_snapshot(&mut self, snap: HistorySnapshot, cx: &mut Context<Self>) {
+        self.buffer.set_text(snap.text);
+        self.syntax = DocumentSyntax::parse(&self.buffer);
+        self.selection = self.buffer.clamp_range(snap.selection);
+        self.selection_reversed = snap.reversed;
+        self.extra_selections.clear();
+        self.marked_range = None;
+        self.goal_x = None;
+        self.last_history_at = None;
+        self.geometry.borrow_mut().clear();
+        self.list_state.reset(self.buffer.line_count());
+        self.bump_revision();
+        self.list_state
+            .scroll_to_reveal_item(self.buffer.byte_to_line(self.cursor()));
+        cx.emit(LiveEvent::Change);
+        cx.emit(LiveEvent::CursorMoved);
         cx.notify();
     }
 
@@ -218,7 +394,33 @@ impl LiveEditorState {
         }
     }
 
-    /// Extract `(block_lang, block_body)` for fenced code/math blocks or single-line math.
+    /// Currently hovered link target when Ctrl/Cmd is held.
+    pub fn hovered_link(&self) -> Option<(&str, bool, Point<Pixels>)> {
+        self.hovered_link
+            .as_ref()
+            .map(|(url, is_wiki, pos)| (url.as_str(), *is_wiki, *pos))
+    }
+
+    /// Update link hover state for Ctrl/Cmd-hover pointer cursor and URL tooltip.
+    pub fn update_hover(&mut self, pos: Point<Pixels>, ctrl_or_cmd: bool, cx: &mut Context<Self>) {
+        let next = if ctrl_or_cmd {
+            self.link_at_point(pos)
+                .map(|(url, is_wiki)| (url, is_wiki, pos))
+        } else {
+            None
+        };
+        let changed = match (&self.hovered_link, &next) {
+            (None, None) => false,
+            (Some((u1, w1, _)), Some((u2, w2, _))) => u1 != u2 || w1 != w2,
+            _ => true,
+        };
+        if changed {
+            self.hovered_link = next;
+            cx.notify();
+        }
+    }
+
+    /// Extract `(block_lang, block_body)` for fenced code/math/svg blocks or single-line math.
     pub fn block_body_and_lang(&self, line_ix: usize) -> (Option<&str>, Option<&str>) {
         let Some(line) = self.syntax.lines.get(line_ix) else {
             return (None, None);
@@ -293,6 +495,23 @@ impl LiveEditorState {
             crate::syntax::LineKind::MathSingleLine { content } => {
                 (None, Some(self.buffer.slice(content.clone())))
             }
+            crate::syntax::LineKind::HtmlSvg {
+                block_lines,
+                closed,
+            } => {
+                let body = if *closed && !block_lines.is_empty() {
+                    self.syntax
+                        .lines
+                        .get(block_lines.start)
+                        .zip(self.syntax.lines.get(block_lines.end - 1))
+                        .map(|(first, last)| {
+                            self.buffer.slice(first.doc_range.start..last.doc_range.end)
+                        })
+                } else {
+                    None
+                };
+                (Some("svg"), body)
+            }
             _ => (None, None),
         }
     }
@@ -311,7 +530,10 @@ impl LiveEditorState {
             | crate::syntax::LineKind::CodeLine { block_lines }
             | crate::syntax::LineKind::MathFence { block_lines, .. }
             | crate::syntax::LineKind::MathLine { block_lines }
-            | crate::syntax::LineKind::TableRow { block_lines, .. } => {
+            | crate::syntax::LineKind::TableRow { block_lines, .. }
+            | crate::syntax::LineKind::CalloutHeader { block_lines, .. }
+            | crate::syntax::LineKind::CalloutBody { block_lines, .. }
+            | crate::syntax::LineKind::HtmlSvg { block_lines, .. } => {
                 crate::projection::block_intersects_selection(&self.syntax, block_lines, sel)
             }
             _ => crate::projection::line_intersects_selection(&line.doc_range, sel),
@@ -361,6 +583,8 @@ impl LiveEditorState {
         self.selection = self.buffer.clamp_range(self.selection.clone());
         self.extra_selections.clear();
         self.marked_range = None;
+        self.hovered_link = None;
+        self.clear_history();
         self.geometry.borrow_mut().clear();
         self.list_state.reset(self.buffer.line_count());
         self.bump_revision();
@@ -596,6 +820,7 @@ impl LiveEditorState {
         let saved_sel = self.selection.clone();
         let saved_rev = self.selection_reversed;
         let saved_goal = self.goal_x;
+        self.record_history(true);
 
         self.buffer
             .replace_range(check_pos..(check_pos + 1), replacement);
@@ -670,6 +895,7 @@ impl LiveEditorState {
             has_image_widget,
             has_math_widget,
             code_fence_is_widget,
+            callout_labels: Some(self.theme.callout_labels),
         };
         let proj = Arc::new(project_line(&self.buffer, &self.syntax, line_ix, &ctx));
         cache.1.insert(line_ix, proj.clone());
@@ -720,7 +946,21 @@ impl LiveEditorState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mouse_down_click(pos, shift, open_link, 1, window, cx);
+    }
+
+    /// Full mouse-down handler supporting link opening and double/triple-click selection.
+    pub fn mouse_down_click(
+        &mut self,
+        pos: Point<Pixels>,
+        shift: bool,
+        open_link: bool,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_handle.focus(window, cx);
+        self.hovered_link = None;
         let was_focused = self.has_been_focused;
         self.has_been_focused = true;
 
@@ -747,6 +987,43 @@ impl LiveEditorState {
         if let Some(offset) = checkbox_hit {
             self.toggle_checkbox_at(offset, cx);
             return;
+        }
+
+        if click_count == 2 {
+            if let Some(byte) = self.doc_offset_for_point(pos) {
+                let word = self.buffer.word_range_at(byte);
+                let old_lines = self.selection_line_range(&self.selection);
+                self.extra_selections.clear();
+                self.dragging = false;
+                self.frozen_selection = None;
+                self.selection = word;
+                self.selection_reversed = false;
+                self.goal_x = None;
+                let new_lines = self.selection_line_range(&self.selection);
+                self.bump_revision();
+                self.remeasure_line_union(old_lines, new_lines);
+                cx.emit(LiveEvent::CursorMoved);
+                cx.notify();
+                return;
+            }
+        } else if click_count >= 3 {
+            if let Some(byte) = self.doc_offset_for_point(pos) {
+                let line_ix = self.buffer.byte_to_line(byte);
+                let line_range = self.buffer.line_range(line_ix);
+                let old_lines = self.selection_line_range(&self.selection);
+                self.extra_selections.clear();
+                self.dragging = false;
+                self.frozen_selection = None;
+                self.selection = line_range;
+                self.selection_reversed = false;
+                self.goal_x = None;
+                let new_lines = self.selection_line_range(&self.selection);
+                self.bump_revision();
+                self.remeasure_line_union(old_lines, new_lines);
+                cx.emit(LiveEvent::CursorMoved);
+                cx.notify();
+                return;
+            }
         }
 
         // Freeze reveal projection before updating selection so text never shifts under cursor.
@@ -850,15 +1127,34 @@ impl LiveEditorState {
             "right" => self.move_right(shift, cx),
             "up" => self.move_up(shift, cx),
             "down" => self.move_down(shift, cx),
+            "pageup" => self.page_up(shift, cx),
+            "pagedown" => self.page_down(shift, cx),
             "home" if ctrl => self.move_doc_start(shift, cx),
             "end" if ctrl => self.move_doc_end(shift, cx),
             "home" => self.move_line_start(shift, cx),
             "end" => self.move_line_end(shift, cx),
             "backspace" if ctrl => self.delete_word_backward(cx),
             "backspace" => self.backspace(cx),
+            "delete" if ctrl => self.delete_word_forward(cx),
             "delete" => self.delete(cx),
             "enter" => self.insert_newline(cx),
-            "tab" => self.insert_text("    ", cx),
+            "tab" if shift => self.outdent(cx),
+            "tab" => self.indent(cx),
+            "z" if ctrl && shift => {
+                if self.builtin_history {
+                    self.redo(cx);
+                }
+            }
+            "z" if ctrl => {
+                if self.builtin_history {
+                    self.undo(cx);
+                }
+            }
+            "y" if ctrl => {
+                if self.builtin_history {
+                    self.redo(cx);
+                }
+            }
             "a" if ctrl => self.select_all(cx),
             "c" if ctrl => self.copy(cx),
             "x" if ctrl => self.cut(cx),
@@ -937,6 +1233,39 @@ impl LiveEditorState {
 
     pub fn move_down(&mut self, shift: bool, cx: &mut Context<Self>) {
         self.move_vertical(1, shift, cx);
+    }
+
+    pub fn page_up(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let step = self
+            .visible_line_range()
+            .map(|r| r.len().saturating_sub(2).max(1))
+            .unwrap_or(16);
+        let head = self.cursor();
+        let line_ix = self.buffer.byte_to_line(head);
+        let col_bytes = head.saturating_sub(self.buffer.line_range(line_ix).start);
+        let target_line = line_ix.saturating_sub(step);
+        let target_range = self.buffer.line_range(target_line);
+        let target = self
+            .buffer
+            .clamp_char_boundary((target_range.start + col_bytes).min(target_range.end));
+        self.apply_move(target, shift, cx);
+    }
+
+    pub fn page_down(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let step = self
+            .visible_line_range()
+            .map(|r| r.len().saturating_sub(2).max(1))
+            .unwrap_or(16);
+        let head = self.cursor();
+        let line_ix = self.buffer.byte_to_line(head);
+        let col_bytes = head.saturating_sub(self.buffer.line_range(line_ix).start);
+        let last_line = self.buffer.line_count().saturating_sub(1);
+        let target_line = (line_ix + step).min(last_line);
+        let target_range = self.buffer.line_range(target_line);
+        let target = self
+            .buffer
+            .clamp_char_boundary((target_range.start + col_bytes).min(target_range.end));
+        self.apply_move(target, shift, cx);
     }
 
     fn move_vertical(&mut self, delta: isize, shift: bool, cx: &mut Context<Self>) {
@@ -1032,13 +1361,129 @@ impl LiveEditorState {
         if self.readonly {
             return;
         }
+        let force = text.len() > 1 || text.contains([' ', '\n', '\t']);
+        self.record_history(force);
         self.replace_range(self.selection.clone(), text, cx);
         let line_ix = self.buffer.byte_to_line(self.cursor());
         self.list_state.scroll_to_reveal_item(line_ix);
     }
 
     pub fn insert_newline(&mut self, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        if self.smart_lists && self.selection.is_empty() {
+            let head = self.cursor();
+            let line_ix = self.buffer.byte_to_line(head);
+            let line_range = self.buffer.line_range(line_ix);
+            let action = match self.syntax.lines.get(line_ix).map(|l| &l.kind) {
+                Some(LineKind::TaskItem {
+                    list_marker,
+                    checkbox_trailing,
+                    ..
+                }) if head >= checkbox_trailing.end => {
+                    if self
+                        .buffer
+                        .slice(checkbox_trailing.end..line_range.end)
+                        .trim()
+                        .is_empty()
+                    {
+                        Some((line_range.clone(), String::new()))
+                    } else {
+                        let indent = self.buffer.slice(line_range.start..list_marker.start);
+                        let bullet = self.buffer.slice(list_marker.clone());
+                        Some((head..head, format!("\n{indent}{bullet}[ ] ")))
+                    }
+                }
+                Some(LineKind::ListItem {
+                    marker, ordered, ..
+                }) if head >= marker.end => {
+                    if self
+                        .buffer
+                        .slice(marker.end..line_range.end)
+                        .trim()
+                        .is_empty()
+                    {
+                        Some((line_range.clone(), String::new()))
+                    } else {
+                        let indent = self.buffer.slice(line_range.start..marker.start);
+                        let marker_text = self.buffer.slice(marker.clone());
+                        let next_marker = if *ordered {
+                            let trimmed = marker_text.trim_end();
+                            let delim = trimmed.chars().last().unwrap_or('.');
+                            let num_str =
+                                &trimmed[..trimmed.len().saturating_sub(delim.len_utf8())];
+                            let num = num_str.parse::<usize>().unwrap_or(1);
+                            format!("{}{delim} ", num + 1)
+                        } else {
+                            marker_text.to_owned()
+                        };
+                        Some((head..head, format!("\n{indent}{next_marker}")))
+                    }
+                }
+                _ => None,
+            };
+            if let Some((range, replacement)) = action {
+                self.record_history(true);
+                self.replace_range(range, &replacement, cx);
+                let new_line = self.buffer.byte_to_line(self.cursor());
+                self.list_state.scroll_to_reveal_item(new_line);
+                return;
+            }
+        }
         self.insert_text("\n", cx);
+    }
+
+    pub fn indent(&mut self, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let head = self.cursor();
+        let line_ix = self.buffer.byte_to_line(head);
+        let is_list = matches!(
+            self.syntax.lines.get(line_ix).map(|l| &l.kind),
+            Some(LineKind::ListItem { .. } | LineKind::TaskItem { .. })
+        );
+        if is_list && self.selection.is_empty() {
+            let line_start = self.buffer.line_range(line_ix).start;
+            self.record_history(true);
+            self.replace_range(line_start..line_start, "  ", cx);
+            let target = (head + 2).min(self.buffer.len());
+            self.set_selected_range(target..target, cx);
+        } else {
+            self.insert_text("    ", cx);
+        }
+    }
+
+    pub fn outdent(&mut self, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let head = self.cursor();
+        let line_ix = self.buffer.byte_to_line(head);
+        let line_range = self.buffer.line_range(line_ix);
+        let is_list = matches!(
+            self.syntax.lines.get(line_ix).map(|l| &l.kind),
+            Some(LineKind::ListItem { .. } | LineKind::TaskItem { .. })
+        );
+        let max_spaces = if is_list { 2 } else { 4 };
+        let line_text = self.buffer.slice(line_range.clone());
+        let remove = if line_text.starts_with('\t') {
+            1
+        } else {
+            line_text
+                .bytes()
+                .take(max_spaces)
+                .take_while(|b| *b == b' ')
+                .count()
+        };
+        if remove == 0 {
+            return;
+        }
+        self.record_history(true);
+        let new_head = head.saturating_sub(remove).max(line_range.start);
+        self.replace_range(line_range.start..(line_range.start + remove), "", cx);
+        self.set_selected_range(new_head..new_head, cx);
     }
 
     pub fn backspace(&mut self, cx: &mut Context<Self>) {
@@ -1053,6 +1498,7 @@ impl LiveEditorState {
             prev..head
         };
         if !range.is_empty() {
+            self.record_history(range.len() > 1);
             self.replace_range(range, "", cx);
             let line_ix = self.buffer.byte_to_line(self.cursor());
             self.list_state.scroll_to_reveal_item(line_ix);
@@ -1071,6 +1517,24 @@ impl LiveEditorState {
             prev..head
         };
         if !range.is_empty() {
+            self.record_history(true);
+            self.replace_range(range, "", cx);
+        }
+    }
+
+    pub fn delete_word_forward(&mut self, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let range = if !self.selection.is_empty() {
+            self.selection.clone()
+        } else {
+            let head = self.cursor();
+            let next = self.buffer.next_word_boundary(head);
+            head..next
+        };
+        if !range.is_empty() {
+            self.record_history(true);
             self.replace_range(range, "", cx);
         }
     }
@@ -1087,6 +1551,7 @@ impl LiveEditorState {
             head..next
         };
         if !range.is_empty() {
+            self.record_history(range.len() > 1);
             self.replace_range(range, "", cx);
         }
     }
@@ -1103,6 +1568,7 @@ impl LiveEditorState {
             return;
         }
         self.copy(cx);
+        self.record_history(true);
         self.replace_range(self.selection.clone(), "", cx);
     }
 
@@ -1187,7 +1653,10 @@ impl LiveEditorState {
                     | crate::syntax::LineKind::CodeLine { block_lines }
                     | crate::syntax::LineKind::MathFence { block_lines, .. }
                     | crate::syntax::LineKind::MathLine { block_lines }
-                    | crate::syntax::LineKind::TableRow { block_lines, .. } => {
+                    | crate::syntax::LineKind::TableRow { block_lines, .. }
+                    | crate::syntax::LineKind::CalloutHeader { block_lines, .. }
+                    | crate::syntax::LineKind::CalloutBody { block_lines, .. }
+                    | crate::syntax::LineKind::HtmlSvg { block_lines, .. } => {
                         lo = lo.min(block_lines.start);
                         hi = hi.max(block_lines.end.min(count));
                     }
@@ -1278,6 +1747,8 @@ impl EntityInputHandler for LiveEditorState {
             .or_else(|| self.marked_range.take())
             .unwrap_or_else(|| self.selection.clone());
         self.marked_range = None;
+        let force = new_text.len() > 1 || new_text.contains([' ', '\n', '\t']);
+        self.record_history(force);
         self.replace_range(range, new_text, cx);
         let line_ix = self.buffer.byte_to_line(self.cursor());
         self.list_state.scroll_to_reveal_item(line_ix);

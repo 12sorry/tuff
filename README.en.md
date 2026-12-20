@@ -22,6 +22,15 @@ For compatibility, the binary and config/data directories still use `mdpad` (`/u
 - **Hot-reloaded themes & layouts**: light/dark palettes, built-in `tuff` and `hud` presets, plus custom `layout.json` or `themes/<name>/` folders picked up live in about a second.
 - **WASM plugins (ABI v2)**: `wasmi` sandbox with fuel and memory limits, supporting status bar widgets, sidebar panels, math rendering, and custom fenced code blocks.
 
+## Reusable crate `tuff-live`
+
+The Live Preview engine lives in a standalone crate [`crates/tuff-live`](./crates/tuff-live/README.md) with zero dependency on `mdpad-core` (built-in Undo/Redo, GFM tables, code highlighting, IME, `PerSpan`/`PerLine`/`AlwaysRaw`). You can depend on it directly from this repo:
+
+```toml
+[dependencies]
+tuff-live = { git = "https://github.com/12sorry/tuff", package = "tuff-live" }
+```
+
 ## Running & Installing
 
 ### Dependencies

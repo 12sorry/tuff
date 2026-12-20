@@ -719,6 +719,10 @@ impl MdPad {
                     self.toggle_sidebar(cx);
                     return true;
                 }
+                (' ', "E") | (' ', "l") => {
+                    self.toggle_live_preview(cx);
+                    return true;
+                }
                 (' ', "/") => {
                     self.open_vault_search_with_query(None, window, cx);
                     return true;

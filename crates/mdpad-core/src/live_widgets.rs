@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::{
-    div, img, px, AnyElement, App, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Styled, StyledImage, Window,
+    div, img, px, AnyElement, App, Image, ImageFormat, ImageSource, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Styled, StyledImage, Window,
 };
 use tuff_live::{BlockWidgetContext, BlockWidgetProvider, InlineSpan, LineKind};
 
@@ -142,6 +142,35 @@ impl BlockWidgetProvider for MdPadLiveWidgetProvider {
                 }
                 return None;
             }
+            LineKind::HtmlSvg {
+                block_lines,
+                closed: true,
+            } => {
+                let should_render = (!ctx.active && ctx.line_index == block_lines.start)
+                    || (ctx.active && ctx.line_index + 1 == block_lines.end);
+                if should_render {
+                    if let Some(svg_raw) = ctx.block_body.map(str::trim).filter(|s| !s.is_empty()) {
+                        let clean = ensure_svg_xmlns(svg_raw);
+                        let max_w = ctx.max_width.max(120.0);
+                        let (w, h) = svg_display_size(&clean, max_w);
+                        let image =
+                            Arc::new(Image::from_bytes(ImageFormat::Svg, clean.into_bytes()));
+                        return Some(
+                            div()
+                                .py(px(4.))
+                                .debug_selector(|| "live-svg-widget".to_owned())
+                                .child(
+                                    img(ImageSource::Image(image))
+                                        .w(px(w))
+                                        .h(px(h))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+                return None;
+            }
             _ => {}
         }
 
@@ -237,4 +266,69 @@ fn is_image_extension(target: &str) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "tif" | "tiff" | "ico"
     )
+}
+
+fn ensure_svg_xmlns(svg: &str) -> String {
+    if svg.contains("xmlns=") {
+        svg.to_owned()
+    } else if let Some(rest) = svg.strip_prefix("<svg") {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\"{rest}")
+    } else {
+        svg.to_owned()
+    }
+}
+
+fn svg_display_size(svg: &str, max_w: f32) -> (f32, f32) {
+    let tag_end = svg.find('>').unwrap_or(svg.len());
+    let head = &svg[..tag_end];
+    let parsed_w = extract_svg_num_attr(head, "width");
+    let parsed_h = extract_svg_num_attr(head, "height");
+    let (nat_w, nat_h) = match (parsed_w, parsed_h) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (w, h),
+        _ => extract_svg_viewbox(head).unwrap_or((280.0, 160.0)),
+    };
+    let mut w = nat_w.min(max_w);
+    let mut h = nat_h * (w / nat_w);
+    const MAX_H: f32 = 480.0;
+    if h > MAX_H {
+        let down = MAX_H / h;
+        w *= down;
+        h = MAX_H;
+    }
+    (w.max(16.0), h.max(16.0))
+}
+
+fn extract_svg_num_attr(head: &str, name: &str) -> Option<f32> {
+    let needle = format!("{name}=");
+    let pos = head.find(&needle)?;
+    let after = &head[pos + needle.len()..];
+    let quote = after.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &after[1..];
+    let end = rest.find(quote)?;
+    let val = rest[..end].trim().trim_end_matches("px");
+    val.parse::<f32>().ok().filter(|v| *v > 0.0)
+}
+
+fn extract_svg_viewbox(head: &str) -> Option<(f32, f32)> {
+    let pos = head.find("viewBox=")?;
+    let after = &head[pos + "viewBox=".len()..];
+    let quote = after.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &after[1..];
+    let end = rest.find(quote)?;
+    let nums: Vec<f32> = rest[..end]
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+        Some((nums[2], nums[3]))
+    } else {
+        None
+    }
 }

@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use crate::buffer::TextBuffer;
-use crate::syntax::{DocumentSyntax, InlineSpan, LineKind};
+use crate::syntax::{CalloutKind, DocumentSyntax, InlineSpan, LineKind};
 
 /// Bias used when mapping a document byte offset to a visual position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,8 @@ pub struct ProjectionContext<'a> {
     pub has_math_widget: bool,
     /// True when the host renders this fenced code block's language as a widget.
     pub code_fence_is_widget: bool,
+    /// Optional label lookup for callouts without a custom title (`None` = English uppercase defaults).
+    pub callout_labels: Option<fn(CalloutKind) -> &'static str>,
 }
 
 /// Visual styling flags for a projected span.
@@ -63,6 +65,7 @@ pub struct SpanStyle {
     pub highlight: bool,
     pub muted_marker: bool,
     pub heading: Option<u8>,
+    pub callout_accent: Option<CalloutKind>,
 }
 
 /// A styled UTF-8 range inside `LineProjection::visual_text`.
@@ -77,6 +80,7 @@ pub struct StyledSpan {
 pub enum AtomKind {
     Checkbox { checked: bool },
     Bullet,
+    CalloutTag { kind: CalloutKind },
 }
 
 /// Mapping segment tying raw document bytes to projected visual bytes.
@@ -118,6 +122,15 @@ pub struct LinkTarget {
     pub is_wikilink: bool,
 }
 
+/// Framing metadata for a line belonging to an Obsidian-style callout block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalloutEdge {
+    pub kind: CalloutKind,
+    pub is_first: bool,
+    pub is_last: bool,
+    pub is_header: bool,
+}
+
 /// Projected representation of a single logical line.
 #[derive(Clone, Debug)]
 pub struct LineProjection {
@@ -134,17 +147,19 @@ pub struct LineProjection {
     pub link_ranges: Vec<(Range<usize>, String)>,
     /// Full link/wikilink hit-test metadata for Ctrl/Cmd-click navigation.
     pub link_targets: Vec<LinkTarget>,
-    /// True when a closed code fence, math block, or standalone image line should collapse while inactive.
+    /// True when a closed code fence, math block, SVG block, or standalone image line should collapse while inactive.
     pub hide_entire_line: bool,
     /// Framing metadata for fenced code block lines.
     pub code_block: Option<CodeBlockEdge>,
+    /// Framing metadata for Obsidian callout lines.
+    pub callout: Option<CalloutEdge>,
 }
 
 #[derive(Clone, Debug)]
 enum Replacement {
     Hidden,
     Dimmed,
-    Atom { text: &'static str, kind: AtomKind },
+    Atom { text: String, kind: AtomKind },
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +185,7 @@ pub fn project_line(
 
     let mut hide_entire_line = false;
     let mut code_block: Option<CodeBlockEdge> = None;
+    let mut callout: Option<CalloutEdge> = None;
     let mut edits: Vec<RangeEdit> = Vec::new();
     let mut base_style = SpanStyle::default();
     let mut checkbox_doc_offset: Option<usize> = None;
@@ -213,7 +229,7 @@ pub fn project_line(
                         Replacement::Dimmed
                     } else {
                         Replacement::Atom {
-                            text: "• ",
+                            text: "• ".to_owned(),
                             kind: AtomKind::Bullet,
                         }
                     },
@@ -256,7 +272,11 @@ pub fn project_line(
                     edits.push(RangeEdit {
                         doc: checkbox.clone(),
                         repl: Replacement::Atom {
-                            text: if *checked { "☑" } else { "☐" },
+                            text: if *checked {
+                                "☑".to_owned()
+                            } else {
+                                "☐".to_owned()
+                            },
                             kind: AtomKind::Checkbox { checked: *checked },
                         },
                     });
@@ -372,8 +392,13 @@ pub fn project_line(
                 && ctx.policy != RevealPolicy::AlwaysRaw
                 && !block_active
                 && !search_hits_block;
+            let fences_collapsed = *closed
+                && block_lines.len() > 2
+                && ctx.policy != RevealPolicy::AlwaysRaw
+                && !block_active
+                && !search_hits_block;
             base_style.code = true;
-            if widget_collapsed {
+            if widget_collapsed || fences_collapsed {
                 hide_entire_line = true;
                 edits.push(RangeEdit {
                     doc: doc_range.clone(),
@@ -412,10 +437,31 @@ pub fn project_line(
                     repl: Replacement::Hidden,
                 });
             } else {
+                let fences_collapsed = closed
+                    && block_lines.len() > 2
+                    && ctx.policy != RevealPolicy::AlwaysRaw
+                    && !block_active
+                    && !search_hits_block;
+                let first_vis = if fences_collapsed {
+                    block_lines.start + 1
+                } else {
+                    block_lines.start
+                };
+                let last_vis = if fences_collapsed {
+                    block_lines.end - 2
+                } else {
+                    block_lines.end - 1
+                };
+                let is_first_visible = line_ix == first_vis;
+                let is_last_visible = line_ix == last_vis;
                 code_block = Some(CodeBlockEdge {
-                    is_first_visible: line_ix == block_lines.start,
-                    is_last_visible: line_ix + 1 == block_lines.end,
-                    lang_badge: None,
+                    is_first_visible,
+                    is_last_visible,
+                    lang_badge: if fences_collapsed && is_first_visible {
+                        Some("math".to_owned())
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -476,6 +522,113 @@ pub fn project_line(
                         });
                     }
                 }
+            }
+        }
+        LineKind::CalloutHeader {
+            kind,
+            prefix,
+            tag,
+            title,
+            block_lines,
+        } => {
+            let block_active =
+                ctx.focused_ever && block_intersects_selection(syntax, block_lines, ctx.selection);
+            let search_hits = block_match_hit(syntax, block_lines, ctx.search_matches);
+            let revealed = ctx.policy == RevealPolicy::AlwaysRaw || block_active || search_hits;
+            callout = Some(CalloutEdge {
+                kind: *kind,
+                is_first: true,
+                is_last: line_ix + 1 == block_lines.end,
+                is_header: true,
+            });
+            if revealed {
+                edits.push(RangeEdit {
+                    doc: prefix.clone(),
+                    repl: Replacement::Dimmed,
+                });
+                edits.push(RangeEdit {
+                    doc: tag.clone(),
+                    repl: Replacement::Dimmed,
+                });
+            } else {
+                edits.push(RangeEdit {
+                    doc: prefix.clone(),
+                    repl: Replacement::Hidden,
+                });
+                if title.is_some() {
+                    edits.push(RangeEdit {
+                        doc: tag.clone(),
+                        repl: Replacement::Hidden,
+                    });
+                } else {
+                    let label = ctx
+                        .callout_labels
+                        .map_or_else(|| kind.default_title(), |f| f(*kind));
+                    edits.push(RangeEdit {
+                        doc: tag.clone(),
+                        repl: Replacement::Atom {
+                            text: label.to_owned(),
+                            kind: AtomKind::CalloutTag { kind: *kind },
+                        },
+                    });
+                }
+                base_style.bold = true;
+                base_style.callout_accent = Some(*kind);
+            }
+        }
+        LineKind::CalloutBody {
+            kind,
+            prefix,
+            block_lines,
+        } => {
+            let block_active =
+                ctx.focused_ever && block_intersects_selection(syntax, block_lines, ctx.selection);
+            let search_hits = block_match_hit(syntax, block_lines, ctx.search_matches);
+            let revealed = ctx.policy == RevealPolicy::AlwaysRaw || block_active || search_hits;
+            callout = Some(CalloutEdge {
+                kind: *kind,
+                is_first: false,
+                is_last: line_ix + 1 == block_lines.end,
+                is_header: false,
+            });
+            edits.push(RangeEdit {
+                doc: prefix.clone(),
+                repl: if revealed {
+                    Replacement::Dimmed
+                } else {
+                    Replacement::Hidden
+                },
+            });
+        }
+        LineKind::HtmlSvg {
+            block_lines,
+            closed,
+        } => {
+            let block_active =
+                ctx.focused_ever && block_intersects_selection(syntax, block_lines, ctx.selection);
+            let search_hits = block_match_hit(syntax, block_lines, ctx.search_matches);
+            let widget_collapsed = *closed
+                && ctx.has_image_widget
+                && ctx.policy != RevealPolicy::AlwaysRaw
+                && !block_active
+                && !search_hits;
+            base_style.code = true;
+            if widget_collapsed {
+                hide_entire_line = true;
+                edits.push(RangeEdit {
+                    doc: doc_range.clone(),
+                    repl: Replacement::Hidden,
+                });
+            } else {
+                code_block = Some(CodeBlockEdge {
+                    is_first_visible: line_ix == block_lines.start,
+                    is_last_visible: line_ix + 1 == block_lines.end,
+                    lang_badge: if line_ix == block_lines.start {
+                        Some("svg".to_owned())
+                    } else {
+                        None
+                    },
+                });
             }
         }
         LineKind::Body => {
@@ -826,6 +979,11 @@ pub fn project_line(
                         vis_start..vis_end,
                         SpanStyle {
                             muted_marker: matches!(kind, AtomKind::Bullet),
+                            bold: matches!(kind, AtomKind::CalloutTag { .. }) || base_style.bold,
+                            callout_accent: match kind {
+                                AtomKind::CalloutTag { kind } => Some(*kind),
+                                _ => base_style.callout_accent,
+                            },
                             ..base_style
                         },
                     );
@@ -865,6 +1023,7 @@ pub fn project_line(
         link_targets,
         hide_entire_line,
         code_block,
+        callout,
     }
 }
 

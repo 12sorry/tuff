@@ -66,7 +66,7 @@ fn family_covers(family: &str, ch: char) -> Option<bool> {
 fn every_glyph_char_is_in_the_verified_set() {
     assert_eq!(
         Icon::ALL.len(),
-        25,
+        32,
         "add the new variant to `Icon::ALL` (icons.rs) and to \
          `MONO_GLYPH_COVERAGE` if it needs a new character — this test walks that list"
     );

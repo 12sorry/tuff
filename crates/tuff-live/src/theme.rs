@@ -2,6 +2,8 @@
 
 use gpui_kit::{rgb, rgba, Hsla};
 
+use crate::syntax::CalloutKind;
+
 /// Colors, fonts, and layout knobs driving `LiveEditor`.
 #[derive(Clone, Debug)]
 pub struct LiveTheme {
@@ -32,6 +34,8 @@ pub struct LiveTheme {
     pub heading_rules: bool,
     /// Render task checkboxes as monospace `[ ]` / `[x]` instead of glyph boxes.
     pub mono_task_markers: bool,
+    /// Label lookup used for callouts that have no explicit custom title.
+    pub callout_labels: fn(CalloutKind) -> &'static str,
     pub padding_x: f32,
     pub padding_y: f32,
     /// Draw a block caret instead of a thin 2px vertical beam.
@@ -71,6 +75,7 @@ impl LiveTheme {
             heading_marks: false,
             heading_rules: true,
             mono_task_markers: false,
+            callout_labels: CalloutKind::default_title,
             padding_x: 20.0,
             padding_y: 14.0,
             block_cursor: false,
@@ -103,6 +108,7 @@ impl LiveTheme {
             heading_marks: false,
             heading_rules: true,
             mono_task_markers: false,
+            callout_labels: CalloutKind::default_title,
             padding_x: 20.0,
             padding_y: 14.0,
             block_cursor: false,

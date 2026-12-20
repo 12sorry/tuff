@@ -52,7 +52,8 @@ gpui_kit::actions!(
         FocusEditor,
         ModeEdit,
         ModeSplit,
-        ModePreview
+        ModePreview,
+        ToggleLivePreview
     ]
 );
 
@@ -540,6 +541,7 @@ impl MdPad {
         let live_editor = cx.new(|cx| {
             let mut state = tuff_live::LiveEditorState::new(content.clone(), cx);
             state.set_reveal_policy(initial_reveal, cx);
+            state.set_builtin_history(false);
             if vim {
                 state.set_readonly(true);
             }
@@ -920,6 +922,17 @@ impl MdPad {
         cx.notify();
     }
 
+    pub fn toggle_live_preview(&mut self, cx: &mut Context<Self>) {
+        let next = !self.config.editor.live_preview;
+        self.set_live_preview(next, cx);
+        let lang = self.lang();
+        self.toast(if next {
+            lang.t("Live Preview", "Live Preview")
+        } else {
+            lang.t("Исходный код", "Source Mode")
+        });
+    }
+
     pub fn set_live_reveal(&mut self, reveal: crate::config::LiveReveal, cx: &mut Context<Self>) {
         self.config.editor.live_reveal = reveal;
         self.user.editor.live_reveal = reveal;
@@ -1153,6 +1166,7 @@ impl MdPad {
         }
         self.save_config();
         self.sync_modules(&self.config.clone());
+        self.sync_live_widget_provider(cx);
         cx.notify();
     }
 
@@ -1447,6 +1461,10 @@ impl MdPad {
             heading_marks: preview.heading_marks.unwrap_or(false),
             heading_rules: preview.heading_rules.unwrap_or(true),
             mono_task_markers: preview.mono_task_markers.unwrap_or(false),
+            callout_labels: match self.lang() {
+                crate::i18n::Lang::Ru => tuff_live::CalloutKind::default_title_ru,
+                crate::i18n::Lang::En => tuff_live::CalloutKind::default_title,
+            },
             padding_x: 0.0,
             padding_y: 0.0,
             block_cursor: self.config.editor.vim && self.vim.mode() != VimMode::Insert,
@@ -2560,7 +2578,7 @@ impl MdPad {
     }
 
     /// Focus the editor (or the root in Preview) from a window callback.
-    fn restore_editor_focus(&self, window: &mut Window, cx: &mut App) {
+    pub fn restore_editor_focus(&self, window: &mut Window, cx: &mut App) {
         if self.mode == ViewMode::Preview {
             self.focus.focus(window, cx);
         } else {
@@ -3360,8 +3378,13 @@ impl MdPad {
         self.suppress_typing_undo = true;
         self.content = text.clone();
         if self.uses_live_editor() {
+            let scroll_top = self.live_editor.read(cx).list_state().logical_scroll_top();
             self.sync_to_live_editor(Some(range), cx);
+            self.live_editor.update(cx, |state, _| {
+                state.list_state().scroll_to(scroll_top);
+            });
             self.textarea_stale = true;
+            self.restore_editor_focus(window, cx);
         } else {
             self.editor.update(cx, |state, cx| {
                 state.replace_all(text, window, cx);
@@ -4944,6 +4967,9 @@ impl Render for MdPad {
                 },
             ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleLivePreview, _, cx| this.toggle_live_preview(cx)),
+            )
             .on_action(cx.listener(|this, _: &FocusSidebar, _, cx| this.focus_sidebar(cx)))
             .on_action(
                 cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
@@ -5029,6 +5055,7 @@ enum KeyAction {
     Italic,
     Link,
     ToggleSidebar,
+    ToggleLivePreview,
     QuickOpen,
     Find,
     SearchVault,
@@ -5046,6 +5073,7 @@ struct ParsedKeyMap {
     italic: Option<Keystroke>,
     link: Option<Keystroke>,
     toggle_sidebar: Option<Keystroke>,
+    toggle_live_preview: Option<Keystroke>,
     quick_open: Option<Keystroke>,
     find: Option<Keystroke>,
     search_vault: Option<Keystroke>,
@@ -5073,6 +5101,7 @@ impl ParsedKeyMap {
             italic: parse(&config.keymap.italic),
             link: parse(&config.keymap.link),
             toggle_sidebar: parse(&config.keymap.toggle_sidebar),
+            toggle_live_preview: parse(&config.keymap.toggle_live_preview),
             quick_open: parse(&config.keymap.quick_open),
             find: parse(&config.keymap.find),
             search_vault: parse(&config.keymap.search_vault),
@@ -5097,6 +5126,7 @@ impl ParsedKeyMap {
             (&self.bold, KeyAction::Bold),
             (&self.italic, KeyAction::Italic),
             (&self.link, KeyAction::Link),
+            (&self.toggle_live_preview, KeyAction::ToggleLivePreview),
             (&self.toggle_sidebar, KeyAction::ToggleSidebar),
             (&self.quick_open, KeyAction::QuickOpen),
             (&self.search_vault, KeyAction::SearchVault),
@@ -5132,6 +5162,7 @@ impl MdPad {
             KeyAction::Italic => self.format(FormatAction::Italic, window, cx),
             KeyAction::Link => self.format(FormatAction::Link, window, cx),
             KeyAction::ToggleSidebar => self.toggle_sidebar(cx),
+            KeyAction::ToggleLivePreview => self.toggle_live_preview(cx),
             KeyAction::QuickOpen => self.open_quick_open(window, cx),
             KeyAction::Find => self.open_find(window, cx),
             KeyAction::SearchVault => self.open_vault_search(window, cx),

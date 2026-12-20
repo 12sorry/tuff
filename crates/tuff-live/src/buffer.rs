@@ -146,6 +146,47 @@ impl TextBuffer {
         b
     }
 
+    /// Return the UTF-8 byte range of the word/run under `byte` on the same line.
+    pub fn word_range_at(&self, byte: usize) -> Range<usize> {
+        let clamped = self.clamp_char_boundary(byte);
+        let line_ix = self.byte_to_line(clamped);
+        let line_range = self.line_range(line_ix);
+        if line_range.is_empty() {
+            return clamped..clamped;
+        }
+        let line_text = &self.text[line_range.clone()];
+        let rel = clamped.saturating_sub(line_range.start);
+
+        let anchor = if rel < line_text.len() {
+            let ch = line_text[rel..].chars().next();
+            ch.map(|c| (rel, c))
+        } else {
+            line_text[..rel].char_indices().next_back()
+        };
+        let Some((anchor_rel, anchor_ch)) = anchor else {
+            return clamped..clamped;
+        };
+        let target = char_class(anchor_ch);
+
+        let mut start_rel = anchor_rel;
+        for (idx, ch) in line_text[..anchor_rel].char_indices().rev() {
+            if char_class(ch) == target {
+                start_rel = idx;
+            } else {
+                break;
+            }
+        }
+        let mut end_rel = anchor_rel + anchor_ch.len_utf8();
+        for (idx, ch) in line_text[end_rel..].char_indices() {
+            if char_class(ch) == target {
+                end_rel = anchor_rel + anchor_ch.len_utf8() + idx + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        (line_range.start + start_rel)..(line_range.start + end_rel)
+    }
+
     /// Move backward to the start of the previous word.
     pub fn prev_word_boundary(&self, byte: usize) -> usize {
         let mut pos = self.clamp_char_boundary(byte);
