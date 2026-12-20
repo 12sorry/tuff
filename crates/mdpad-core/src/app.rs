@@ -320,6 +320,10 @@ pub fn text_hash(text: &str) -> u64 {
 pub struct MdPad {
     focus: FocusHandle,
     pub(crate) editor: Entity<TextareaState>,
+    pub(crate) live_editor: Entity<tuff_live::LiveEditorState>,
+    pub(crate) textarea_stale: bool,
+    syncing_textarea: bool,
+    pending_open_note: Option<PathBuf>,
     pub(crate) content: String,
     saved: String,
     /// Stamp of the open note as we last read or wrote it.
@@ -360,7 +364,7 @@ pub struct MdPad {
     /// preset. `config` is the effective view; this is what `save_config`
     /// writes, so preset typography never lands in `config.toml` and a user
     /// edit survives the next save.
-    user: Config,
+    pub(crate) user: Config,
     /// Everything re-read from config/theme files: overridden colours, the
     /// user's own surface styles, `layout.json`, icon overrides and the mtime
     /// stamp that decides when they are stale. See [`ConfigReload`].
@@ -402,7 +406,7 @@ pub struct MdPad {
     /// through every `persist_draft` call site.
     executor: BackgroundExecutor,
     pub(crate) pending_space: bool,
-    focus_pending: bool,
+    pub(crate) focus_pending: bool,
     window_app_id_set: bool,
     window_title: String,
     /// Mode, visual selection, pending key, count, registers, search, the
@@ -430,6 +434,7 @@ pub struct MdPad {
     /// Flush the newest draft when the platform quits; see `MdPad::new`.
     _quit_flush: Subscription,
     _subscription: Subscription,
+    _live_subscription: Subscription,
 }
 
 impl Drop for MdPad {
@@ -531,6 +536,30 @@ impl MdPad {
             },
         );
 
+        let initial_reveal = config.editor.live_reveal.to_policy();
+        let live_editor = cx.new(|cx| {
+            let mut state = tuff_live::LiveEditorState::new(content.clone(), cx);
+            state.set_reveal_policy(initial_reveal, cx);
+            if vim {
+                state.set_readonly(true);
+            }
+            state
+        });
+        let live_subscription = cx.subscribe(
+            &live_editor,
+            |this, live, event: &tuff_live::LiveEvent, cx| match event {
+                tuff_live::LiveEvent::CheckboxToggled { .. } => {
+                    // Force a clean undo snapshot boundary for the immediately following Change.
+                    this.last_edit_undo_at = None;
+                }
+                tuff_live::LiveEvent::Change => this.sync_from_live_editor(live, cx),
+                tuff_live::LiveEvent::CursorMoved => cx.notify(),
+                tuff_live::LiveEvent::LinkClicked { url, is_wikilink } => {
+                    this.handle_live_link_click(url, *is_wikilink, cx);
+                }
+            },
+        );
+
         let focus = cx.focus_handle();
         let saved = if cli_opened {
             content.clone()
@@ -574,6 +603,10 @@ impl MdPad {
         let mut this = Self {
             focus: focus.clone(),
             editor,
+            live_editor,
+            textarea_stale: false,
+            syncing_textarea: false,
+            pending_open_note: None,
             content: content.clone(),
             saved,
             name,
@@ -648,8 +681,11 @@ impl MdPad {
             vim_macro_depth: 0,
             _quit_flush: quit_flush,
             _subscription: subscription,
+            _live_subscription: live_subscription,
         };
 
+        this.sync_live_theme(cx);
+        this.sync_live_widget_provider(cx);
         window.focus(&focus, cx);
         if let Some(root) = this.vault_ops.vault().map(|vault| vault.root.clone()) {
             this.watch_vault(&root, cx);
@@ -667,6 +703,231 @@ impl MdPad {
 
     pub fn editor_state(&self) -> &Entity<TextareaState> {
         &self.editor
+    }
+
+    pub fn live_editor_state(&self) -> &Entity<tuff_live::LiveEditorState> {
+        &self.live_editor
+    }
+
+    /// Whether `tuff-live` Live Preview currently backs the editor slot.
+    pub fn uses_live_editor(&self) -> bool {
+        self.mode == ViewMode::Edit && self.config.editor.live_preview
+    }
+
+    pub(crate) fn ed_value(&self, cx: &App) -> String {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).value().to_owned()
+        } else {
+            self.editor.read(cx).value().to_string()
+        }
+    }
+
+    pub(crate) fn ed_selected_range(&self, cx: &App) -> std::ops::Range<usize> {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).selected_range()
+        } else {
+            self.editor.read(cx).selected_range()
+        }
+    }
+
+    pub(crate) fn ed_is_selection_reversed(&self, cx: &App) -> bool {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).is_selection_reversed()
+        } else {
+            self.editor.read(cx).is_selection_reversed()
+        }
+    }
+
+    pub(crate) fn ed_selected_text(&self, cx: &App) -> String {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).selected_text().to_owned()
+        } else {
+            self.editor.read(cx).selected_text().to_string()
+        }
+    }
+
+    pub(crate) fn ed_set_selected_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uses_live_editor() {
+            self.live_editor
+                .update(cx, |state, cx| state.set_selected_range(range, cx));
+        } else {
+            self.editor
+                .update(cx, |state, cx| state.set_selected_range(range, cx));
+        }
+    }
+
+    pub(crate) fn ed_set_selected_range_with_direction(
+        &mut self,
+        range: std::ops::Range<usize>,
+        reversed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uses_live_editor() {
+            self.live_editor.update(cx, |state, cx| {
+                state.set_selected_range_with_direction(range, reversed, cx);
+            });
+        } else {
+            self.editor.update(cx, |state, cx| {
+                state.set_selected_range_with_direction(range, reversed, cx);
+            });
+        }
+    }
+
+    pub(crate) fn ed_set_selections(
+        &mut self,
+        ranges: &[std::ops::Range<usize>],
+        cx: &mut Context<Self>,
+    ) {
+        let Some((first, rest)) = ranges.split_first() else {
+            return;
+        };
+        if self.uses_live_editor() {
+            let primary = first.clone();
+            let extras = rest.to_vec();
+            self.live_editor.update(cx, |state, cx| {
+                state.set_selections(primary, extras, cx);
+            });
+        } else {
+            self.editor.update(cx, |state, cx| {
+                state.set_selected_range(first.clone(), cx);
+                for range in rest {
+                    state.add_selection(range.clone(), cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn ed_replace_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uses_live_editor() {
+            self.live_editor.update(cx, |state, cx| {
+                state.replace_range(range, replacement, cx);
+            });
+            let new_text = self.live_editor.read(cx).value().to_owned();
+            if new_text != self.content {
+                self.content = new_text;
+                self.textarea_stale = true;
+                self.document_changed(cx);
+            }
+        } else {
+            let value = replacement.to_owned();
+            self.editor.update(cx, |state, cx| {
+                state.set_selected_range(range, cx);
+                state.replace(value, window, cx);
+            });
+            let new_text = self.editor.read(cx).value().to_string();
+            if new_text != self.content {
+                self.content = new_text;
+                self.document_changed(cx);
+            }
+            self.sync_to_live_editor(None, cx);
+        }
+    }
+
+    pub(crate) fn ed_insert_at(
+        &mut self,
+        offset: usize,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ed_replace_range(offset..offset, text, window, cx);
+    }
+
+    pub(crate) fn ed_set_value_and_cursor(
+        &mut self,
+        text: String,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = cursor.min(text.len());
+        self.content = text;
+        if self.uses_live_editor() {
+            self.sync_to_live_editor(Some(cursor..cursor), cx);
+            self.textarea_stale = true;
+        } else {
+            let text_for_ta = self.content.clone();
+            self.editor.update(cx, |state, cx| {
+                state.set_value(text_for_ta, window, cx);
+                state.set_selected_range(cursor..cursor, cx);
+            });
+            self.sync_to_live_editor(Some(cursor..cursor), cx);
+        }
+    }
+
+    pub(crate) fn ed_visible_row_range(&self, cx: &App) -> Option<std::ops::Range<usize>> {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).visible_line_range()
+        } else {
+            self.editor.read(cx).visible_row_range()
+        }
+    }
+
+    fn active_editor_focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.uses_live_editor() {
+            self.live_editor.read(cx).focus_handle(cx)
+        } else {
+            self.editor.read(cx).presentation().focus_handle().clone()
+        }
+    }
+
+    pub(crate) fn sync_to_live_editor(
+        &self,
+        selection: Option<std::ops::Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_text = self.live_editor.read(cx).value() != self.content;
+        if !needs_text && selection.is_none() {
+            return;
+        }
+        let content = self.content.clone();
+        self.live_editor.update(cx, |state, cx| {
+            if needs_text {
+                state.set_value(content, cx);
+            }
+            if let Some(range) = selection {
+                state.set_selected_range(range, cx);
+            }
+        });
+    }
+
+    pub fn set_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let was_live = self.uses_live_editor();
+        self.config.editor.live_preview = enabled;
+        self.user.editor.live_preview = enabled;
+        let now_live = self.uses_live_editor();
+        if was_live != now_live {
+            if now_live {
+                let sel = self.editor.read(cx).selected_range();
+                self.sync_to_live_editor(Some(sel), cx);
+                self.sync_live_search_highlights(cx);
+            } else {
+                self.textarea_stale = true;
+            }
+            self.focus_pending = true;
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn set_live_reveal(&mut self, reveal: crate::config::LiveReveal, cx: &mut Context<Self>) {
+        self.config.editor.live_reveal = reveal;
+        self.user.editor.live_reveal = reveal;
+        self.live_editor.update(cx, |state, cx| {
+            state.set_reveal_policy(reveal.to_policy(), cx);
+        });
+        self.save_config();
+        cx.notify();
     }
 
     pub fn content(&self) -> &str {
@@ -712,6 +973,7 @@ impl MdPad {
     pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             let prev = self.mode;
+            let was_live = self.uses_live_editor();
             if prev != ViewMode::Preview && mode == ViewMode::Preview {
                 self.pending_preview_scroll_ratio = self.editor_scroll_ratio(cx).map(|r| (r, 8));
                 self.pending_editor_scroll_ratio = None;
@@ -720,6 +982,14 @@ impl MdPad {
                 self.pending_preview_scroll_ratio = None;
             }
             self.mode = mode;
+            let now_live = self.uses_live_editor();
+            if !was_live && now_live {
+                let sel = self.editor.read(cx).selected_range();
+                self.sync_to_live_editor(Some(sel), cx);
+                self.sync_live_search_highlights(cx);
+            } else if was_live && !now_live {
+                self.textarea_stale = true;
+            }
             self.focus_pending = true;
         }
         self.persist_draft();
@@ -737,6 +1007,26 @@ impl MdPad {
     }
 
     fn editor_scroll_ratio(&self, cx: &App) -> Option<f32> {
+        if self.uses_live_editor() {
+            let len = self.content.len();
+            if len > 0 {
+                let cursor = self.live_editor.read(cx).cursor();
+                if cursor > 0 {
+                    return Some((cursor as f32 / len as f32).clamp(0.0, 1.0));
+                }
+            }
+            let top = self
+                .live_editor
+                .read(cx)
+                .list_state()
+                .logical_scroll_top()
+                .item_ix;
+            let lines = self.live_editor.read(cx).buffer().line_count();
+            if lines > 1 && top > 0 {
+                return Some((top as f32 / (lines - 1) as f32).clamp(0.0, 1.0));
+            }
+            return None;
+        }
         use gpui_kit::base::ScrollbarHandle as _;
         if let Some(ctx) = self.editor_scrollbar_context() {
             let max_y = (ctx.content_size().height - ctx.viewport_bounds().size.height).as_f32();
@@ -1046,6 +1336,126 @@ impl MdPad {
     /// so a new one cannot forget the overrides and lose the user's colours.
     fn reapply_theme(&self, cx: &mut Context<Self>) {
         theme::apply(cx, self.kind, &self.config.ui, self.reload.overrides());
+        self.sync_live_theme(cx);
+        self.sync_live_widget_provider(cx);
+    }
+
+    pub(crate) fn sync_live_widget_provider(&self, cx: &mut Context<Self>) {
+        let vault_root = self.vault_ops.vault().map(|v| v.root.clone());
+        let provider = std::sync::Arc::new(crate::live_widgets::MdPadLiveWidgetProvider {
+            image_base: crate::images::resolve_base(
+                &self.config.images,
+                self.vault_ops.path(),
+                vault_root.as_deref(),
+            ),
+            vault_root,
+            config: self.config.clone(),
+            enhancers: self.markdown_enhancers.clone(),
+        });
+        self.live_editor.update(cx, |state, cx| {
+            state.set_widget_provider(Some(provider), cx);
+        });
+    }
+
+    fn handle_live_link_click(&mut self, url: &str, is_wikilink: bool, cx: &mut Context<Self>) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if is_wikilink {
+            let found = self
+                .vault_ops
+                .vault()
+                .and_then(|v| v.find_note_by_wikilink(trimmed));
+            if let Some(path) = found {
+                self.pending_open_note = Some(path);
+                cx.notify();
+            } else {
+                let lang = self.lang();
+                self.toast(match lang {
+                    crate::i18n::Lang::Ru => format!("Заметка не найдена: {trimmed}"),
+                    crate::i18n::Lang::En => format!("Note not found: {trimmed}"),
+                });
+            }
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("mailto:")
+        {
+            cx.open_url(trimmed);
+            return;
+        }
+        let target = trimmed.split('#').next().unwrap_or(trimmed).trim();
+        if target.is_empty() {
+            return;
+        }
+        let resolved = self
+            .vault_ops
+            .path()
+            .and_then(Path::parent)
+            .map(|dir| dir.join(target))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                self.vault_ops
+                    .vault()
+                    .map(|v| v.root.join(target))
+                    .filter(|p| p.is_file())
+            })
+            .or_else(|| {
+                self.vault_ops
+                    .vault()
+                    .and_then(|v| v.find_note_by_wikilink(target))
+            });
+        if let Some(path) = resolved {
+            self.pending_open_note = Some(path);
+            cx.notify();
+        }
+    }
+
+    fn sync_live_theme(&self, cx: &mut Context<Self>) {
+        let colors = Theme::global(cx).colors;
+        let tokens = crate::theme::Tokens::get(cx);
+        let ui = &self.config.ui;
+        let preview = &self.config.preview;
+        let background =
+            crate::theme::color(&self.config.styles.editor.background, colors.background);
+        let live_theme = tuff_live::LiveTheme {
+            background,
+            foreground: colors.foreground,
+            muted_marker: tokens.secondary_fg,
+            accent: colors.primary,
+            selection: tokens.select_bg.opacity(0.28),
+            caret: colors.caret,
+            code_bg: tokens.code_bg,
+            code_fg: colors.foreground,
+            link: tokens.link,
+            quote_bar: tokens.quote_bar,
+            hr: tokens.hr,
+            highlight_bg: colors.primary.opacity(0.22),
+            search_match: tokens.warn.opacity(0.24),
+            search_current: colors.primary.opacity(0.42),
+            font_family: preview
+                .font_family
+                .clone()
+                .unwrap_or_else(|| ui.mono_font_family.clone()),
+            mono_font_family: ui.mono_font_family.clone(),
+            font_size: preview.font_size.unwrap_or(ui.mono_font_size),
+            line_height_factor: preview.line_height.unwrap_or(1.71),
+            heading_scale: preview.heading_scale.unwrap_or(1.65),
+            heading_marks: preview.heading_marks.unwrap_or(false),
+            heading_rules: preview.heading_rules.unwrap_or(true),
+            mono_task_markers: preview.mono_task_markers.unwrap_or(false),
+            padding_x: 0.0,
+            padding_y: 0.0,
+            block_cursor: self.config.editor.vim && self.vim.mode() != VimMode::Insert,
+        };
+        let policy = self.config.editor.live_reveal.to_policy();
+        self.live_editor.update(cx, |state, cx| {
+            state.set_theme(live_theme, cx);
+            state.set_reveal_policy(policy, cx);
+        });
     }
 
     fn sync_modules(&mut self, config: &Config) {
@@ -1255,6 +1665,9 @@ impl MdPad {
             // textarea would swallow Space/e, arrows and clipboard keys that
             // belong to the preview.
             self.focus.focus(window, cx);
+        } else if self.uses_live_editor() {
+            self.live_editor
+                .update(cx, |state, cx| state.focus(window, cx));
         } else {
             self.editor.update(cx, |state, cx| state.focus(window, cx));
         }
@@ -1464,6 +1877,9 @@ impl MdPad {
     }
 
     fn sync_from_editor(&mut self, editor: Entity<TextareaState>, cx: &mut Context<Self>) {
+        if self.syncing_textarea {
+            return;
+        }
         let text = editor.read(cx).value().to_string();
         if text != self.content {
             if !self.config.editor.vim && !self.suppress_typing_undo {
@@ -1480,9 +1896,42 @@ impl MdPad {
                 }
             }
             self.content = text;
+            self.sync_to_live_editor(None, cx);
             self.document_changed(cx);
             if self.find.is_some() {
                 self.refresh_find_matches(cx);
+                self.sync_live_search_highlights(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn sync_from_live_editor(
+        &mut self,
+        live: Entity<tuff_live::LiveEditorState>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = live.read(cx).value().to_owned();
+        if text != self.content {
+            if !self.config.editor.vim && !self.suppress_typing_undo {
+                let now = Instant::now();
+                let diff = text.len().abs_diff(self.content.len());
+                let boundary = diff > 1
+                    || text.ends_with([' ', '\n'])
+                    || self
+                        .last_edit_undo_at
+                        .is_none_or(|at| now.duration_since(at) > Duration::from_millis(500));
+                if boundary {
+                    self.vim_push_undo(cx);
+                    self.last_edit_undo_at = Some(now);
+                }
+            }
+            self.content = text;
+            self.textarea_stale = true;
+            self.document_changed(cx);
+            if self.find.is_some() {
+                self.refresh_find_matches(cx);
+                self.sync_live_search_highlights(cx);
             }
         }
         cx.notify();
@@ -1782,12 +2231,15 @@ impl MdPad {
                 self.vim_search_hl = false;
                 self.vim_search_matches.clear();
                 self.vim_search_current = 0;
+                self.sync_live_search_highlights(cx);
                 self.pending_preview_scroll_ratio = None;
                 self.pending_editor_scroll_ratio = None;
                 self.preview_scroll.set_offset(point(px(0.), px(0.)));
                 self.refresh_stamp();
                 self.editor
                     .update(cx, |state, cx| state.set_value(text, window, cx));
+                self.sync_to_live_editor(Some(0..0), cx);
+                self.textarea_stale = false;
                 self.persist_draft();
                 self.toast(self.lang().t("Перечитано с диска", "Reloaded from disk"));
             }
@@ -1822,6 +2274,8 @@ impl MdPad {
         let available_modules = self.available_modules.clone();
         let ui = self.config.ui.clone();
         let layout = self.config.layout.clone();
+        let live_preview = self.config.editor.live_preview;
+        let live_reveal = self.config.editor.live_reveal;
         let vim = self.config.editor.vim;
         let autosave = self.config.editor.autosave;
         let autosave_ms = self.config.editor.autosave_ms;
@@ -1854,6 +2308,8 @@ impl MdPad {
                         warnings,
                         ui,
                         layout,
+                        live_preview,
+                        live_reveal,
                         vim,
                         autosave,
                         autosave_ms,
@@ -1913,6 +2369,7 @@ impl MdPad {
                 self.vim_search_hl = false;
                 self.vim_search_matches.clear();
                 self.vim_search_current = 0;
+                self.sync_live_search_highlights(cx);
                 self.pending_preview_scroll_ratio = None;
                 self.pending_editor_scroll_ratio = None;
                 self.preview_scroll.set_offset(point(px(0.), px(0.)));
@@ -1930,6 +2387,9 @@ impl MdPad {
                 self.editor.update(cx, |state, cx| {
                     state.set_value(self.content.clone(), window, cx)
                 });
+                self.sync_to_live_editor(Some(0..0), cx);
+                self.sync_live_widget_provider(cx);
+                self.textarea_stale = false;
                 self.persist_draft();
                 // The draft must describe the document that is now open
                 // before the old one is gone from memory.
@@ -2081,6 +2541,7 @@ impl MdPad {
 
     pub fn set_vault_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.vault_ops.set_vault(&root);
+        self.sync_live_widget_provider(cx);
         self.watch_vault(&root, cx);
         self.sidebar_open = true;
         self.persist_draft();
@@ -2103,7 +2564,7 @@ impl MdPad {
         if self.mode == ViewMode::Preview {
             self.focus.focus(window, cx);
         } else {
-            let handle = self.editor.read(cx).presentation().focus_handle().clone();
+            let handle = self.active_editor_focus_handle(cx);
             handle.focus(window, cx);
         }
     }
@@ -2435,6 +2896,8 @@ impl MdPad {
         self.editor.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
+        self.sync_to_live_editor(Some(0..0), cx);
+        self.textarea_stale = false;
     }
 
     pub fn refresh_vault(&mut self) {
@@ -2737,6 +3200,7 @@ impl MdPad {
             );
             state.set_scroll_offset(scroll, cx);
         });
+        self.sync_to_live_editor(None, cx);
         self.suppress_typing_undo = false;
         self.document_changed(cx);
         cx.notify();
@@ -2745,7 +3209,14 @@ impl MdPad {
     /// Insert a Markdown snippet at the editor selection and keep the caret
     /// after it.
     pub fn insert_markdown(&mut self, snippet: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (selection, scroll, text) = {
+        let (selection, scroll, text) = if self.uses_live_editor() {
+            let state = self.live_editor.read(cx);
+            (
+                state.selected_range(),
+                gpui_kit::point(px(0.), px(0.)),
+                state.value().to_owned(),
+            )
+        } else {
             let state = self.editor.read(cx);
             (
                 state.selected_range(),
@@ -2762,11 +3233,17 @@ impl MdPad {
         self.last_edit_undo_at = None;
         self.suppress_typing_undo = true;
         self.content = updated.clone();
-        self.editor.update(cx, |state, cx| {
-            state.replace_all(updated, window, cx);
-            state.set_selected_range(caret..caret, cx);
-            state.set_scroll_offset(scroll, cx);
-        });
+        if self.uses_live_editor() {
+            self.sync_to_live_editor(Some(caret..caret), cx);
+            self.textarea_stale = true;
+        } else {
+            self.editor.update(cx, |state, cx| {
+                state.replace_all(updated, window, cx);
+                state.set_selected_range(caret..caret, cx);
+                state.set_scroll_offset(scroll, cx);
+            });
+            self.sync_to_live_editor(Some(caret..caret), cx);
+        }
         self.suppress_typing_undo = false;
         self.document_changed(cx);
         cx.notify();
@@ -2862,7 +3339,14 @@ impl MdPad {
     }
 
     pub fn format(&mut self, action: FormatAction, window: &mut Window, cx: &mut Context<Self>) {
-        let (selection, scroll, mut text) = {
+        let (selection, scroll, mut text) = if self.uses_live_editor() {
+            let state = self.live_editor.read(cx);
+            (
+                state.selected_range(),
+                gpui_kit::point(px(0.), px(0.)),
+                state.value().to_owned(),
+            )
+        } else {
             let state = self.editor.read(cx);
             (
                 state.selected_range(),
@@ -2875,11 +3359,17 @@ impl MdPad {
         self.last_edit_undo_at = None;
         self.suppress_typing_undo = true;
         self.content = text.clone();
-        self.editor.update(cx, |state, cx| {
-            state.replace_all(text, window, cx);
-            state.set_selected_range(range.clone(), cx);
-            state.set_scroll_offset(scroll, cx);
-        });
+        if self.uses_live_editor() {
+            self.sync_to_live_editor(Some(range), cx);
+            self.textarea_stale = true;
+        } else {
+            self.editor.update(cx, |state, cx| {
+                state.replace_all(text, window, cx);
+                state.set_selected_range(range.clone(), cx);
+                state.set_scroll_offset(scroll, cx);
+            });
+            self.sync_to_live_editor(Some(range), cx);
+        }
         self.suppress_typing_undo = false;
         self.document_changed(cx);
         cx.notify();
@@ -2978,11 +3468,18 @@ impl MdPad {
         let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.refresh_find_matches(cx);
+                this.sync_live_search_highlights(cx);
                 if let Some(state) = this.find.as_ref() {
                     if let Some(&(start, end)) = state.matches.get(state.current) {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.set_selected_range(start..end, cx);
-                        });
+                        if this.uses_live_editor() {
+                            this.live_editor.update(cx, |editor, cx| {
+                                editor.set_selected_range(start..end, cx);
+                            });
+                        } else {
+                            this.editor.update(cx, |editor, cx| {
+                                editor.set_selected_range(start..end, cx);
+                            });
+                        }
                     }
                 }
                 cx.notify();
@@ -2999,9 +3496,23 @@ impl MdPad {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
+            self.sync_live_search_highlights(cx);
             self.restore_editor_focus(window, cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn sync_live_search_highlights(&self, cx: &mut Context<Self>) {
+        let (matches, current) = match self.find_highlight() {
+            Some((ranges, cur)) => (
+                ranges.iter().map(|&(s, e)| s..e).collect(),
+                (!ranges.is_empty()).then_some(cur),
+            ),
+            None => (Vec::new(), None),
+        };
+        self.live_editor.update(cx, |editor, cx| {
+            editor.set_search_highlights(matches, current, cx);
+        });
     }
 
     fn refresh_find_matches(&mut self, cx: &App) {
@@ -3029,9 +3540,16 @@ impl MdPad {
             state.current - 1
         };
         let (start, end) = state.matches[state.current];
-        self.editor.update(cx, |editor, cx| {
-            editor.set_selected_range(start..end, cx);
-        });
+        self.sync_live_search_highlights(cx);
+        if self.uses_live_editor() {
+            self.live_editor.update(cx, |editor, cx| {
+                editor.set_selected_range(start..end, cx);
+            });
+        } else {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(start..end, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -3826,6 +4344,23 @@ impl MdPad {
 
 impl Render for MdPad {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.pending_open_note.take() {
+            self.open_note(path, window, cx);
+        }
+        if self.textarea_stale && !self.uses_live_editor() {
+            self.textarea_stale = false;
+            self.syncing_textarea = true;
+            self.suppress_typing_undo = true;
+            let content = self.content.clone();
+            let sel = self.live_editor.read(cx).selected_range();
+            let clamped = sel.start.min(content.len())..sel.end.min(content.len());
+            self.editor.update(cx, |state, cx| {
+                state.set_value(content, window, cx);
+                state.set_selected_range(clamped, cx);
+            });
+            self.suppress_typing_undo = false;
+            self.syncing_textarea = false;
+        }
         if self.mode != ViewMode::Edit {
             if let Some((ratio, retries)) = self.pending_preview_scroll_ratio.take() {
                 let handle = self.preview_scroll.clone();
@@ -3876,8 +4411,11 @@ impl Render for MdPad {
         if self.focus_pending {
             self.focus_pending = false;
             let editor_handle = self.editor.read(cx).presentation().focus_handle().clone();
+            let live_handle = self.live_editor.read(cx).focus_handle(cx);
             let handle = if self.mode == ViewMode::Preview {
                 self.focus.clone()
+            } else if self.uses_live_editor() {
+                live_handle.clone()
             } else {
                 editor_handle.clone()
             };
@@ -3887,7 +4425,10 @@ impl Render for MdPad {
             let ours = focused
                 .as_ref()
                 .map(|current| {
-                    current == &handle || current == &self.focus || current == &editor_handle
+                    current == &handle
+                        || current == &self.focus
+                        || current == &editor_handle
+                        || current == &live_handle
                 })
                 .unwrap_or(true);
             if self.rename.is_none() && ours {
@@ -3913,7 +4454,7 @@ impl Render for MdPad {
             let handle = if self.mode == ViewMode::Preview {
                 self.focus.clone()
             } else {
-                self.editor.read(cx).presentation().focus_handle().clone()
+                self.active_editor_focus_handle(cx)
             };
             window.defer(cx, move |window, cx| {
                 handle.focus(window, cx);

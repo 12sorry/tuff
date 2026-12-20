@@ -47,6 +47,75 @@ impl Vault {
         dirs
     }
 
+    /// Resolve a wikilink target (`[[Note]]`, `[[folder/Note]]`, `[[Note#Heading]]`)
+    /// to a note path inside this vault.
+    pub fn find_note_by_wikilink(&self, target: &str) -> Option<PathBuf> {
+        let raw = target.split('#').next().unwrap_or(target).trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let normalized = raw.replace('\\', "/");
+        let without_ext = normalized
+            .strip_suffix(".md")
+            .or_else(|| normalized.strip_suffix(".markdown"))
+            .unwrap_or(&normalized);
+        let rel_target = without_ext.to_ascii_lowercase();
+        let stem_target = Path::new(without_ext)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| rel_target.clone());
+
+        fn walk(
+            nodes: &[Node],
+            root: &Path,
+            rel_target: &str,
+            stem_target: &str,
+            has_slash: bool,
+        ) -> Option<PathBuf> {
+            for node in nodes {
+                if node.is_dir {
+                    if let Some(found) =
+                        walk(&node.children, root, rel_target, stem_target, has_slash)
+                    {
+                        return Some(found);
+                    }
+                    continue;
+                }
+                if has_slash {
+                    if let Ok(rel) = node.path.strip_prefix(root) {
+                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                        let rel_no_ext = rel_str
+                            .strip_suffix(".md")
+                            .or_else(|| rel_str.strip_suffix(".markdown"))
+                            .unwrap_or(&rel_str);
+                        if rel_no_ext.to_ascii_lowercase() == rel_target {
+                            return Some(node.path.clone());
+                        }
+                    }
+                } else if node.name.to_ascii_lowercase() == stem_target {
+                    return Some(node.path.clone());
+                }
+            }
+            None
+        }
+
+        let has_slash = normalized.contains('/');
+        walk(
+            &self.children,
+            &self.root,
+            &rel_target,
+            &stem_target,
+            has_slash,
+        )
+        .or_else(|| {
+            if has_slash {
+                walk(&self.children, &self.root, &rel_target, &stem_target, false)
+            } else {
+                None
+            }
+        })
+    }
+
     /// Add the node for `path`, read from disk, to its parent in the tree.
     ///
     /// The focused alternative to `scan` after a create, copy or paste: only

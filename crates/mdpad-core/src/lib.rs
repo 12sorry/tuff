@@ -13,6 +13,7 @@ pub mod i18n;
 pub mod icons;
 pub mod images;
 pub mod layout_spec;
+pub mod live_widgets;
 pub mod module;
 pub mod plugin_manifest;
 pub mod preset;

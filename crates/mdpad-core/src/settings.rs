@@ -83,6 +83,8 @@ pub struct Settings {
     layout: LayoutConfig,
     font_input: Entity<InputState>,
     mono_input: Entity<InputState>,
+    live_preview: bool,
+    live_reveal: crate::config::LiveReveal,
     vim: bool,
     autosave: bool,
     autosave_ms: u64,
@@ -110,6 +112,8 @@ impl Settings {
         warnings: Vec<String>,
         ui: UiConfig,
         layout: LayoutConfig,
+        live_preview: bool,
+        live_reveal: crate::config::LiveReveal,
         vim: bool,
         autosave: bool,
         autosave_ms: u64,
@@ -151,6 +155,8 @@ impl Settings {
             layout,
             font_input,
             mono_input,
+            live_preview,
+            live_reveal,
             vim,
             autosave,
             autosave_ms,
@@ -826,6 +832,23 @@ impl Settings {
         cx.notify();
     }
 
+    fn toggle_live_preview(&mut self, cx: &mut Context<Self>) {
+        self.live_preview = !self.live_preview;
+        let enabled = self.live_preview;
+        if let Some(mdpad) = self.mdpad.upgrade() {
+            mdpad.update(cx, |this, cx| this.set_live_preview(enabled, cx));
+        }
+        cx.notify();
+    }
+
+    fn set_live_reveal(&mut self, reveal: crate::config::LiveReveal, cx: &mut Context<Self>) {
+        self.live_reveal = reveal;
+        if let Some(mdpad) = self.mdpad.upgrade() {
+            mdpad.update(cx, |this, cx| this.set_live_reveal(reveal, cx));
+        }
+        cx.notify();
+    }
+
     fn toggle_vim(&mut self, cx: &mut Context<Self>) {
         self.vim = !self.vim;
         let vim = self.vim;
@@ -1405,6 +1428,110 @@ impl Settings {
                 8.0,
             ))
             .child(self.section(lang.t("ПОВЕДЕНИЕ", "BEHAVIOR"), colors, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(28.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(regular))
+                            .child("Live Preview"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "editor-live-preview".to_owned())
+                            .child(self.binary_toggle(
+                                "editor-live-preview".to_owned(),
+                                self.live_preview,
+                                lang.t("Выкл", "Off"),
+                                lang.t("Вкл", "On"),
+                                cx.listener(|this, _, _, cx| this.toggle_live_preview(cx)),
+                                colors,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(28.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(regular))
+                            .child(lang.t("Раскрытие разметки", "Syntax reveal")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(|| "editor-reveal-span".to_owned())
+                                    .child(
+                                        Button::new("editor-reveal-span")
+                                            .label(lang.t("Токен", "Span"))
+                                            .small()
+                                            .when(
+                                                self.live_reveal == crate::config::LiveReveal::Span,
+                                                |button| button.primary(),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_live_reveal(
+                                                    crate::config::LiveReveal::Span,
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "editor-reveal-line".to_owned())
+                                    .child(
+                                        Button::new("editor-reveal-line")
+                                            .label(lang.t("Строка", "Line"))
+                                            .small()
+                                            .when(
+                                                self.live_reveal == crate::config::LiveReveal::Line,
+                                                |button| button.primary(),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_live_reveal(
+                                                    crate::config::LiveReveal::Line,
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "editor-reveal-raw".to_owned())
+                                    .child(
+                                        Button::new("editor-reveal-raw")
+                                            .label("Raw")
+                                            .small()
+                                            .when(
+                                                self.live_reveal == crate::config::LiveReveal::Raw,
+                                                |button| button.primary(),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_live_reveal(
+                                                    crate::config::LiveReveal::Raw,
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .flex()

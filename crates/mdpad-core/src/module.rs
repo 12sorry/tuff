@@ -49,6 +49,47 @@ pub trait MarkdownEnhancer: Send + Sync {
     /// Attach the module's Markdown plugins to the preview view.
     /// `width` is the current content column width in logical pixels.
     fn apply(&self, view: TextView, config: &crate::config::Config, width: f32) -> TextView;
+
+    /// Whether this enhancer renders math expressions (`$…$` / `$$…$$`).
+    fn handles_math(&self) -> bool {
+        false
+    }
+
+    /// Whether this enhancer renders fenced code blocks tagged with `lang`.
+    fn handles_code_block(&self, _lang: &str) -> bool {
+        false
+    }
+
+    /// Monotonic revision bumped whenever async renders finish so editors remeasure rows.
+    fn widget_revision(&self) -> u64 {
+        0
+    }
+
+    /// Render a math expression directly as an element (used by `tuff-live` Live Preview).
+    fn render_math(
+        &self,
+        _tex: &str,
+        _display: bool,
+        _config: &crate::config::Config,
+        _width: f32,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// Render a fenced code block directly as an element (used by `tuff-live` Live Preview).
+    fn render_code_block(
+        &self,
+        _lang: &str,
+        _code: &str,
+        _config: &crate::config::Config,
+        _width: f32,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
+    }
 }
 
 /// Collect enhancers from the enabled module registry.

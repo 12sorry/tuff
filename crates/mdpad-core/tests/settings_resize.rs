@@ -260,3 +260,26 @@ fn settings_switches_and_persists_language(cx: &mut TestAppContext) {
     );
     assert_eq!(Config::load().ui.language, "ru");
 }
+
+/// Clicking the Live Preview toggle and reveal policy buttons in the Editor tab
+/// updates `MdPad` immediately and persists to `config.toml`.
+#[gpui::test]
+fn settings_switches_and_persists_live_preview_controls(cx: &mut TestAppContext) {
+    let _sandbox = Sandbox::new("live-preview-settings");
+    let (dialog, app) = open_settings(cx);
+    frame(cx, dialog);
+
+    click_selector(cx, dialog, "editor-reveal-line");
+    assert_eq!(
+        app.read_with(cx, |this, _| this.config().editor.live_reveal),
+        mdpad_core::config::LiveReveal::Line
+    );
+    assert_eq!(
+        Config::load().editor.live_reveal,
+        mdpad_core::config::LiveReveal::Line
+    );
+
+    click_selector(cx, dialog, "editor-live-preview");
+    assert!(!app.read_with(cx, |this, _| this.config().editor.live_preview));
+    assert!(!Config::load().editor.live_preview);
+}

@@ -3,11 +3,38 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// How Markdown syntax markers reveal in Live Preview.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveReveal {
+    /// Reveal inline markers only when the cursor touches that span.
+    #[default]
+    Span,
+    /// Reveal every inline marker, link, wikilink, and highlight on the active line.
+    Line,
+    /// Always show raw Markdown syntax (markers dimmed).
+    Raw,
+}
+
+impl LiveReveal {
+    pub fn to_policy(self) -> tuff_live::RevealPolicy {
+        match self {
+            Self::Span => tuff_live::RevealPolicy::PerSpan,
+            Self::Line => tuff_live::RevealPolicy::PerLine,
+            Self::Raw => tuff_live::RevealPolicy::AlwaysRaw,
+        }
+    }
+}
+
 /// User-editable configuration. Everything in here is optional: missing
 /// sections and fields fall back to the defaults below.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
+    /// Use the `tuff-live` Live Preview editor in `Edit` mode (when Vim is off).
+    pub live_preview: bool,
+    /// Syntax reveal strategy for Live Preview (`span` | `line` | `raw`).
+    pub live_reveal: LiveReveal,
     /// Vim-style modal editing in the document editor.
     pub vim: bool,
     /// Make `j`/`k` move by wrapped display rows (like `gj`/`gk`).
@@ -21,6 +48,8 @@ pub struct EditorConfig {
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
+            live_preview: true,
+            live_reveal: LiveReveal::Span,
             vim: false,
             j_k_visual: true,
             autosave: true,
@@ -603,6 +632,8 @@ const TEMPLATE_HEADER: &str = "\
 # Раскладка и типографика — без пересборки.
 #
 # [editor]
+# live_preview = true
+# live_reveal = \"span\" # \"span\" | \"line\" | \"raw\"
 # vim = false
 # j_k_visual = true   # j/k по визуальным строкам (gj/gk); false — по логическим
 #

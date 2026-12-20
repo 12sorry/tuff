@@ -42,16 +42,15 @@ impl MdPad {
     /// do not move the stored head, so deriving the pair from the selection
     /// keeps the block caret and `y`/`d` behaviour in sync anyway.
     fn vim_visual_pair(&self, cx: &App) -> (usize, usize) {
-        let state = self.editor.read(cx);
-        let range = state.selected_range();
+        let range = self.ed_selected_range(cx);
         if range.start == range.end {
             return (
                 self.vim.visual().anchor().unwrap_or(range.start),
                 range.start,
             );
         }
-        let text = state.value().to_string();
-        if state.is_selection_reversed() {
+        let text = self.ed_value(cx);
+        if self.ed_is_selection_reversed(cx) {
             (vim_char_prev(&text, range.end), range.start)
         } else {
             (range.start, vim_char_prev(&text, range.end))
@@ -67,8 +66,7 @@ impl MdPad {
     /// editor selection is empty (a plain click), leaving Vim untouched.
     fn vim_adopt_mouse_selection(&mut self, cx: &mut Context<Self>) -> bool {
         {
-            let state = self.editor.read(cx);
-            let range = state.selected_range();
+            let range = self.ed_selected_range(cx);
             if range.start == range.end {
                 return false;
             }
@@ -121,7 +119,9 @@ impl MdPad {
     }
 
     pub fn set_vim(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let was_live = self.uses_live_editor();
         self.config.editor.vim = enabled;
+        self.user.editor.vim = enabled;
         self.vim.set_mode(if enabled {
             VimMode::Normal
         } else {
@@ -131,6 +131,17 @@ impl MdPad {
         self.vim.clear_visual_anchor();
         self.vim.clear_command();
         self.vim_sync_readonly(cx);
+        let now_live = self.uses_live_editor();
+        if was_live != now_live {
+            if now_live {
+                let sel = self.ed_selected_range(cx);
+                self.sync_to_live_editor(Some(sel), cx);
+                self.sync_live_search_highlights(cx);
+            } else {
+                self.textarea_stale = true;
+            }
+            self.focus_pending = true;
+        }
         self.save_config();
         cx.notify();
     }
@@ -184,7 +195,10 @@ impl MdPad {
         if !self.config.editor.vim {
             return false;
         }
-        let live = self.editor.read(cx).value().to_string();
+        if self.uses_live_editor() && !self.live_editor.read(cx).has_been_focused() {
+            self.live_editor.update(cx, |s, cx| s.mark_focused(cx));
+        }
+        let live = self.ed_value(cx);
         if live != self.content {
             self.content = live;
         }
@@ -255,7 +269,7 @@ impl MdPad {
                 return true;
             }
             if key == "escape" || (modifiers.control && key == "[") {
-                let current = self.editor.read(cx).value().to_string();
+                let current = self.ed_value(cx);
                 let inserted = inserted_text(self.vim.insert_base(), &current);
                 if let Some(change) = self.vim.take_change() {
                     if !inserted.is_empty() {
@@ -472,8 +486,7 @@ impl MdPad {
                         'y' => self.vim_yank_lines(count, cx),
                         'c' => {
                             self.vim_clear_lines(count, window, cx);
-                            self.vim
-                                .begin_insert('i', self.editor.read(cx).value().to_string());
+                            self.vim.begin_insert('i', self.ed_value(cx));
                             self.vim.set_mode(VimMode::Insert);
                             if !self.vim.replaying() {
                                 self.vim.begin_change("", count, true);
@@ -733,8 +746,7 @@ impl MdPad {
             }
             "i" => {
                 self.vim_push_undo(cx);
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             "a" => {
@@ -742,8 +754,7 @@ impl MdPad {
                 let text = self.content.clone();
                 let cursor = self.vim_cursor(cx);
                 self.set_vim_cursor(vim_char_next(&text, cursor), cx);
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             "I" | "home" => {
@@ -753,8 +764,7 @@ impl MdPad {
                 self.set_vim_cursor(start, cx);
                 if key == "I" {
                     self.vim_push_undo(cx);
-                    self.vim
-                        .begin_insert('i', self.editor.read(cx).value().to_string());
+                    self.vim.begin_insert('i', self.ed_value(cx));
                     self.vim.set_mode(VimMode::Insert);
                 }
             }
@@ -765,8 +775,7 @@ impl MdPad {
                 self.set_vim_cursor(end, cx);
                 if key == "A" {
                     self.vim_push_undo(cx);
-                    self.vim
-                        .begin_insert('i', self.editor.read(cx).value().to_string());
+                    self.vim.begin_insert('i', self.ed_value(cx));
                     self.vim.set_mode(VimMode::Insert);
                 }
             }
@@ -897,8 +906,7 @@ impl MdPad {
                     self.vim_push_undo(cx);
                     self.vim_delete_range(cursor, end, false, window, cx);
                 }
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
                 if !self.vim.replaying() {
                     self.vim.begin_change("l", count, false);
@@ -906,8 +914,7 @@ impl MdPad {
             }
             "S" => {
                 self.vim_clear_lines(count, window, cx);
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
                 if !self.vim.replaying() {
                     self.vim.begin_change("", count, true);
@@ -930,8 +937,7 @@ impl MdPad {
                 let cursor = self.vim_cursor(cx);
                 let (_, end) = vim_line_bounds(&text, cursor);
                 self.vim_insert_at(end, "\n", window, cx);
-                self.vim
-                    .begin_insert('o', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('o', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             "O" => {
@@ -940,8 +946,7 @@ impl MdPad {
                 let cursor = self.vim_cursor(cx);
                 let (start, _) = vim_line_bounds(&text, cursor);
                 self.vim_insert_at(start, "\n", window, cx);
-                self.vim
-                    .begin_insert('O', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('O', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             "p" | "P" => {
@@ -1089,8 +1094,7 @@ impl MdPad {
             "R" => {
                 self.vim_push_undo(cx);
                 self.vim_replace_orig.clear();
-                self.vim
-                    .begin_insert('R', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('R', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Replace);
             }
             "." => {
@@ -1194,7 +1198,7 @@ impl MdPad {
         let count = self.vim.take_count();
         match key {
             "y" => {
-                let text = self.editor.read(cx).selected_text().to_string();
+                let text = self.ed_selected_text(cx);
                 if !text.is_empty() {
                     self.vim_store(text, false, false, cx);
                     self.toast("Скопировано");
@@ -1202,7 +1206,7 @@ impl MdPad {
                 self.vim_exit_visual_start(cx);
             }
             "d" | "x" => {
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     self.vim_push_undo(cx);
                     self.vim_delete_range(range.start, range.end, false, window, cx);
@@ -1215,7 +1219,7 @@ impl MdPad {
                     .read_register(None)
                     .map(|value| value.text)
                     .unwrap_or_default();
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     self.vim_push_undo(cx);
                     self.vim_delete_range(range.start, range.end, false, window, cx);
@@ -1334,9 +1338,7 @@ impl MdPad {
             end = vim_char_next(&text, end);
         }
         let reversed = cursor < anchor;
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range_with_direction(start..end, reversed, cx);
-        });
+        self.ed_set_selected_range_with_direction(start..end, reversed, cx);
         cx.notify();
     }
 
@@ -1344,6 +1346,18 @@ impl MdPad {
         let text = self.content.clone();
         let cursor = self.vim_cursor(cx);
         let row = vim_row_col(&text, cursor).0;
+        if self.uses_live_editor() {
+            let align = match key {
+                "z" => tuff_live::ScrollAlign::Center,
+                "t" => tuff_live::ScrollAlign::Top,
+                _ => tuff_live::ScrollAlign::Bottom,
+            };
+            self.live_editor.update(cx, |state, cx| {
+                state.scroll_to_line_align(row, align, cx);
+            });
+            cx.notify();
+            return;
+        }
         let (line_height, rows, current) = {
             let state = self.editor.read(cx);
             let Some(line_height) = state.line_height() else {
@@ -1387,10 +1401,7 @@ impl MdPad {
                 let (start, _) = vim_line_bounds(&text, cursor);
                 if cursor > start {
                     let prev = vim_char_prev(&text, cursor);
-                    self.editor.update(cx, |state, cx| {
-                        state.set_selected_range(prev..cursor, cx);
-                        state.replace(String::new(), window, cx);
-                    });
+                    self.ed_replace_range(prev..cursor, "", window, cx);
                     cx.notify();
                 }
             }
@@ -1572,12 +1583,7 @@ impl MdPad {
         if ranges.is_empty() {
             return;
         }
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(ranges[0].clone(), cx);
-            for range in ranges.iter().skip(1) {
-                state.add_selection(range.clone(), cx);
-            }
-        });
+        self.ed_set_selections(&ranges, cx);
         self.vim_sync_readonly(cx);
         cx.notify();
     }
@@ -1669,8 +1675,7 @@ impl MdPad {
     ) {
         self.vim_push_undo(cx);
         self.vim.begin_visual_block_insert(offsets);
-        self.vim
-            .begin_insert('i', self.editor.read(cx).value().to_string());
+        self.vim.begin_insert('i', self.ed_value(cx));
         self.vim.set_mode(VimMode::Insert);
         self.vim_sync_readonly(cx);
         cx.notify();
@@ -1700,7 +1705,7 @@ impl MdPad {
         if offsets.is_empty() {
             return;
         }
-        let mut source = self.editor.read(cx).value().to_string();
+        let mut source = self.ed_value(cx);
         let mut sorted = offsets.clone();
         sorted.sort_unstable();
         for offset in sorted.iter().rev() {
@@ -1726,7 +1731,7 @@ impl MdPad {
         if offsets.is_empty() {
             return;
         }
-        let source = self.editor.read(cx).value().to_string();
+        let source = self.ed_value(cx);
         let mut result = source.clone();
         let mut new_offsets = offsets.clone();
         let mut order: Vec<usize> = (0..offsets.len()).collect();
@@ -1937,8 +1942,7 @@ impl MdPad {
         let target = cursor.unwrap_or(head).min(self.content.len());
         let mode = self.vim.mode();
         self.vim.leave_visual(mode);
-        self.editor
-            .update(cx, |state, cx| state.set_selected_range(target..target, cx));
+        self.ed_set_selected_range(target..target, cx);
         cx.notify();
     }
 
@@ -1968,12 +1972,7 @@ impl MdPad {
 
     fn vim_restore(&mut self, snapshot: VimSnapshot, window: &mut Window, cx: &mut Context<Self>) {
         let (text, cursor) = snapshot.into_parts();
-        let cursor = cursor.min(text.len());
-        self.editor.update(cx, |state, cx| {
-            state.set_value(text.clone(), window, cx);
-            state.set_selected_range(cursor..cursor, cx);
-        });
-        self.content = text;
+        self.ed_set_value_and_cursor(text, cursor, window, cx);
         self.document_changed(cx);
         cx.notify();
     }
@@ -2015,10 +2014,7 @@ impl MdPad {
             return;
         }
         self.vim_push_undo(cx);
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(cursor..end, cx);
-            state.replace(ch.to_string(), window, cx);
-        });
+        self.ed_replace_range(cursor..end, &ch.to_string(), window, cx);
         self.set_vim_cursor(cursor, cx);
     }
 
@@ -2042,11 +2038,7 @@ impl MdPad {
         if self.vim.take_command_cleanup() {
             let snapshot = self.vim.command().snapshot().to_owned();
             let cursor = self.vim.command().cursor();
-            self.editor.update(cx, |state, cx| {
-                state.set_value(snapshot.clone(), window, cx);
-                state.set_selected_range(cursor..cursor, cx);
-            });
-            self.content = snapshot;
+            self.ed_set_value_and_cursor(snapshot, cursor, window, cx);
         }
         if let Some(command) = self.vim.take_pending_command() {
             self.execute_vim_command(&command, window, cx);
@@ -2058,6 +2050,10 @@ impl MdPad {
         let readonly = self.config.editor.vim && self.vim.mode() != VimMode::Insert;
         self.editor
             .update(cx, |state, cx| state.set_readonly(readonly, cx));
+        self.live_editor.update(cx, |state, cx| {
+            state.set_readonly(readonly);
+            state.set_block_cursor(readonly, cx);
+        });
     }
 
     fn vim_vertical_target(
@@ -2098,6 +2094,26 @@ impl MdPad {
         middle: bool,
         cx: &App,
     ) -> Option<isize> {
+        if self.uses_live_editor() {
+            let state = self.live_editor.read(cx);
+            let visible = state.visible_line_range()?;
+            let rows = visible.len().max(1) as isize;
+            let cur_line = state.buffer().byte_to_line(state.cursor()) as isize;
+            let relative = (cur_line - visible.start as isize).clamp(0, rows - 1);
+            let target = if middle {
+                rows / 2
+            } else if forward {
+                rows - count as isize
+            } else {
+                count as isize - 1
+            }
+            .clamp(0, rows - 1);
+            let mut delta = target - relative;
+            if !middle && delta == 0 {
+                delta = if forward { 1 } else { -1 };
+            }
+            return Some(delta);
+        }
         let state = self.editor.read(cx);
         let geometry = state.prepaint_caret_geometry()?;
         let line_height = geometry.line_height().as_f32();
@@ -2191,9 +2207,7 @@ impl MdPad {
         cx: &mut Context<Self>,
     ) {
         let visible_rows = self
-            .editor
-            .read(cx)
-            .visible_row_range()
+            .ed_visible_row_range(cx)
             .map(|range| range.len())
             .unwrap_or(24)
             .max(2);
@@ -2212,6 +2226,19 @@ impl MdPad {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.uses_live_editor() {
+            self.live_editor.update(cx, |state, cx| {
+                for _ in 0..count {
+                    if down {
+                        state.move_down(false, cx);
+                    } else {
+                        state.move_up(false, cx);
+                    }
+                }
+            });
+            cx.notify();
+            return;
+        }
         for _ in 0..count {
             let action: Box<dyn Action> = if down {
                 Box::new(MoveDown)
@@ -2246,6 +2273,25 @@ impl MdPad {
         cx: &mut Context<Self>,
     ) {
         if delta == 0 {
+            return;
+        }
+        if self.uses_live_editor() {
+            let head = self.vim.visual().head();
+            let mut cursor = self.live_editor.update(cx, |state, cx| {
+                state.set_selected_range(head..head, cx);
+                for _ in 0..delta.unsigned_abs() {
+                    if delta > 0 {
+                        state.move_down(false, cx);
+                    } else {
+                        state.move_up(false, cx);
+                    }
+                }
+                state.cursor()
+            });
+            if first_non_blank {
+                cursor = vim_first_non_blank(&self.content, cursor);
+            }
+            self.set_vim_visual(cursor, cx);
             return;
         }
         let head = self.vim.visual().head();
@@ -2290,16 +2336,13 @@ impl MdPad {
         if self.vim.mode() != VimMode::Replace {
             return;
         }
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.ed_value(cx);
         if let Some((pos, orig)) = self.vim_replace_orig.pop() {
             if pos <= text.len() {
                 let end = vim_char_next(&text, pos);
                 if end > pos {
                     let repl = orig.map(|c| c.to_string()).unwrap_or_default();
-                    self.editor.update(cx, |state, cx| {
-                        state.set_selected_range(pos..end, cx);
-                        state.replace(repl, window, cx);
-                    });
+                    self.ed_replace_range(pos..end, &repl, window, cx);
                 }
                 self.set_vim_cursor(pos, cx);
             }
@@ -2361,7 +2404,7 @@ impl MdPad {
             None
         };
         if let Some(ch) = ch {
-            let text = self.editor.read(cx).value().to_string();
+            let text = self.ed_value(cx);
             let cursor = self.vim_cursor(cx);
             if cursor >= text.len() || text[cursor..].starts_with('\n') {
                 self.vim_replace_orig.push((cursor, None));
@@ -2370,10 +2413,7 @@ impl MdPad {
                 let orig = text[cursor..].chars().next();
                 self.vim_replace_orig.push((cursor, orig));
                 let end = vim_char_next(&text, cursor);
-                self.editor.update(cx, |state, cx| {
-                    state.set_selected_range(cursor..end, cx);
-                    state.replace(ch.to_string(), window, cx);
-                });
+                self.ed_replace_range(cursor..end, &ch.to_string(), window, cx);
                 self.set_vim_cursor(cursor + ch.len_utf8(), cx);
             }
         }
@@ -2557,6 +2597,7 @@ impl MdPad {
             self.vim_search_hl = false;
             self.vim_search_matches.clear();
             self.vim_search_current = 0;
+            self.sync_live_search_highlights(cx);
             cx.notify();
             return;
         }
@@ -2684,10 +2725,11 @@ impl MdPad {
         }
     }
 
-    pub(crate) fn refresh_vim_search_highlight(&mut self, cx: &App) {
+    pub(crate) fn refresh_vim_search_highlight(&mut self, cx: &mut Context<Self>) {
         if !self.config.editor.vim {
             self.vim_search_matches.clear();
             self.vim_search_current = 0;
+            self.sync_live_search_highlights(cx);
             return;
         }
         let pattern = if self.vim.mode() == VimMode::Command && self.vim.command().is_search() {
@@ -2700,12 +2742,14 @@ impl MdPad {
         if pattern.is_empty() {
             self.vim_search_matches.clear();
             self.vim_search_current = 0;
+            self.sync_live_search_highlights(cx);
             return;
         }
         let matches = self.vim_search_ranges(&pattern);
         if matches.is_empty() {
             self.vim_search_matches.clear();
             self.vim_search_current = 0;
+            self.sync_live_search_highlights(cx);
             return;
         }
         let cursor = self.vim_cursor(cx);
@@ -2716,6 +2760,7 @@ impl MdPad {
             .unwrap_or(0);
         self.vim_search_matches = matches;
         self.vim_search_current = current;
+        self.sync_live_search_highlights(cx);
     }
 
     fn vim_search_from(&mut self, pattern: &str, forward: bool, cx: &mut Context<Self>) {
@@ -2724,6 +2769,7 @@ impl MdPad {
             self.vim_search_hl = false;
             self.vim_search_matches.clear();
             self.vim_search_current = 0;
+            self.sync_live_search_highlights(cx);
             self.toast(format!("Не найдено: {pattern}"));
             return;
         }
@@ -2744,6 +2790,7 @@ impl MdPad {
         self.vim_search_hl = true;
         self.vim_search_matches = matches;
         self.vim_search_current = idx;
+        self.sync_live_search_highlights(cx);
         self.set_vim_cursor(offset, cx);
         let label = if wrapped && total > 1 {
             if forward {
@@ -2862,9 +2909,7 @@ impl MdPad {
         }
         self.vim.set_visual_head(line_target);
         let reversed = target_start < anchor_start;
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range_with_direction(start..end, reversed, cx);
-        });
+        self.ed_set_selected_range_with_direction(start..end, reversed, cx);
         cx.notify();
     }
 
@@ -2933,7 +2978,7 @@ impl MdPad {
                 }
             }
             "y" => {
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     self.vim_store(self.content[range.clone()].to_owned(), true, false, cx);
                     self.toast("Скопировано");
@@ -2941,7 +2986,7 @@ impl MdPad {
                 self.vim_exit_visual_start(cx);
             }
             "d" | "x" => {
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     self.vim_push_undo(cx);
                     self.vim_delete_range(range.start, range.end, false, window, cx);
@@ -2949,7 +2994,7 @@ impl MdPad {
                 self.vim_exit_visual_start(cx);
             }
             "c" => {
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     let text = self.content.clone();
                     let end = if text[range.clone()].ends_with('\n') {
@@ -2961,8 +3006,7 @@ impl MdPad {
                     self.vim_delete_range(range.start, end, true, window, cx);
                 }
                 self.vim_exit_visual_to(Some(range.start), cx);
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             "p" => {
@@ -2971,7 +3015,7 @@ impl MdPad {
                     .read_register(None)
                     .map(|value| value.text)
                     .unwrap_or_default();
-                let range = self.editor.read(cx).selected_range();
+                let range = self.ed_selected_range(cx);
                 if !text.is_empty() {
                     self.vim_push_undo(cx);
                     if range.start != range.end {
@@ -2990,7 +3034,7 @@ impl MdPad {
     }
 
     fn vim_visual_shift(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.editor.read(cx).selected_range();
+        let range = self.ed_selected_range(cx);
         if range.start == range.end {
             return;
         }
@@ -3146,8 +3190,7 @@ impl MdPad {
                     'd' => self.vim_delete_lines(count, window, cx),
                     'c' => {
                         self.vim_clear_lines(count, window, cx);
-                        self.vim
-                            .begin_insert('i', self.editor.read(cx).value().to_string());
+                        self.vim.begin_insert('i', self.ed_value(cx));
                         self.vim.set_mode(VimMode::Insert);
                     }
                     _ => {}
@@ -3274,7 +3317,7 @@ impl MdPad {
             'd' => {
                 self.vim_push_undo(cx);
                 self.vim_delete_range(start, end, linewise, window, cx);
-                let current = self.editor.read(cx).value().to_string();
+                let current = self.ed_value(cx);
                 let target = crate::vim::clamp_normal(&current, start);
                 self.set_vim_cursor(target, cx);
             }
@@ -3286,8 +3329,7 @@ impl MdPad {
                     end
                 };
                 self.vim_delete_range(start, end, linewise, window, cx);
-                self.vim
-                    .begin_insert('i', self.editor.read(cx).value().to_string());
+                self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
             '>' => self.vim_shift_range(start, end, true, window, cx),
@@ -3698,18 +3740,13 @@ impl MdPad {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cursor = cursor.min(text.len());
-        self.editor.update(cx, |state, cx| {
-            state.set_value(text.clone(), window, cx);
-            state.set_selected_range(cursor..cursor, cx);
-        });
-        self.content = text;
+        self.ed_set_value_and_cursor(text, cursor, window, cx);
         self.document_changed(cx);
         cx.notify();
     }
 
     fn vim_join_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.content = self.editor.read(cx).value().to_string();
+        self.content = self.ed_value(cx);
         let text = self.content.clone();
         let cursor = self.vim_cursor(cx);
         let (start, end) = vim_line_bounds(&text, cursor);
@@ -3730,21 +3767,17 @@ impl MdPad {
             " "
         };
         self.vim_push_undo(cx);
-        let joined = separator.to_owned();
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(end..next_start + lead, cx);
-            state.replace(joined, window, cx);
-        });
+        self.ed_replace_range(end..next_start + lead, separator, window, cx);
         self.set_vim_cursor(end, cx);
     }
 
     fn vim_visual_case(&mut self, mode: char, window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.editor.read(cx).selected_range();
+        let range = self.ed_selected_range(cx);
         if range.start == range.end {
             self.vim_exit_visual(cx);
             return;
         }
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.ed_value(cx);
         let Some(slice) = text.get(range.start..range.end) else {
             self.vim_exit_visual(cx);
             return;
@@ -3764,10 +3797,7 @@ impl MdPad {
                 .collect(),
         };
         self.vim_push_undo(cx);
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(range.start..range.end, cx);
-            state.replace(transformed, window, cx);
-        });
+        self.ed_replace_range(range.start..range.end, &transformed, window, cx);
         self.vim_exit_visual_to(Some(range.start), cx);
     }
 
@@ -3788,14 +3818,14 @@ impl MdPad {
             ch.to_uppercase().collect()
         };
         self.vim_push_undo(cx);
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(cursor..end, cx);
-            state.replace(toggled, window, cx);
-        });
+        self.ed_replace_range(cursor..end, &toggled, window, cx);
         self.set_vim_cursor(end, cx);
     }
 
     fn vim_cursor(&self, cx: &App) -> usize {
+        if self.uses_live_editor() {
+            return self.live_editor.read(cx).cursor();
+        }
         let state = self.editor.read(cx);
         let range = state.selected_range();
         if state.is_selection_reversed() {
@@ -3807,14 +3837,13 @@ impl MdPad {
 
     fn set_vim_cursor(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.vim.clear_curswant();
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.ed_value(cx);
         let offset = offset.min(text.len());
         let offset = (0..=offset)
             .rev()
             .find(|offset| text.is_char_boundary(*offset))
             .unwrap_or(0);
-        self.editor
-            .update(cx, |state, cx| state.set_selected_range(offset..offset, cx));
+        self.ed_set_selected_range(offset..offset, cx);
         cx.notify();
     }
 
@@ -3900,7 +3929,7 @@ impl MdPad {
 
     fn vim_delete_chars(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.content.clone();
-        let selection = self.editor.read(cx).selected_range();
+        let selection = self.ed_selected_range(cx);
         if selection.start != selection.end {
             self.vim_delete_range(selection.start, selection.end, false, window, cx);
             return;
@@ -3914,7 +3943,7 @@ impl MdPad {
         if end > start {
             self.vim_push_undo(cx);
             self.vim_delete_range(start, end, false, window, cx);
-            let current = self.editor.read(cx).value().to_string();
+            let current = self.ed_value(cx);
             self.set_vim_cursor(crate::vim::clamp_normal(&current, start), cx);
         }
     }
@@ -3945,7 +3974,7 @@ impl MdPad {
         }
         self.vim_push_undo(cx);
         self.vim_delete_range(from, to, true, window, cx);
-        let len = self.editor.read(cx).value().len();
+        let len = self.ed_value(cx).len();
         self.set_vim_cursor(from.min(len), cx);
     }
 
@@ -3996,12 +4025,7 @@ impl MdPad {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = replacement.to_owned();
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(start..end, cx);
-            state.replace(value, window, cx);
-        });
-        self.content = self.editor.read(cx).value().to_string();
+        self.ed_replace_range(start..end, replacement, window, cx);
         cx.notify();
     }
 
@@ -4017,10 +4041,7 @@ impl MdPad {
         if let Some(yanked) = text.get(start..end) {
             self.vim_store(yanked.to_owned(), linewise, true, cx);
         }
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(start..end, cx);
-            state.replace("", window, cx);
-        });
+        self.ed_replace_range(start..end, "", window, cx);
         cx.notify();
     }
 
@@ -4031,11 +4052,7 @@ impl MdPad {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = text.to_owned();
-        self.editor.update(cx, |state, cx| {
-            state.set_selected_range(offset..offset, cx);
-            state.insert(value, window, cx);
-        });
+        self.ed_insert_at(offset, text, window, cx);
         cx.notify();
     }
 }

@@ -10,6 +10,7 @@ members = [
     "crates/mdpad-mod-status",
     "crates/mdpad-mod-wasm",
     "crates/mdpad-modules",
+    "crates/tuff-live",
 ]
 # The example plugins under plugins/ are detached crates (`[workspace]` in
 # their own manifests) because they build for wasm32, not for the host.
@@ -50,6 +51,7 @@ mdpad-mod-sidebar = { path = "crates/mdpad-mod-sidebar" }
 mdpad-mod-status = { path = "crates/mdpad-mod-status" }
 mdpad-mod-toolbar = { path = "crates/mdpad-mod-toolbar" }
 mdpad-mod-wasm = { path = "crates/mdpad-mod-wasm" }
+tuff-live = { path = "crates/tuff-live" }
 
 [workspace.lints.rust]
 # Nothing in the workspace needs raw pointers; only the wasm guest plugins do.

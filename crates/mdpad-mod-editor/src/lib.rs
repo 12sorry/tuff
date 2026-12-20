@@ -74,6 +74,7 @@ impl Module for Editor {
         let padding = column
             .as_ref()
             .map_or(layout.editor_padding, |column| column.padding);
+        let use_live = app.uses_live_editor();
         let mut pane = div()
             .id("editor-pane")
             .debug_selector(|| "editor-pane".to_owned())
@@ -130,7 +131,35 @@ impl Module for Editor {
             None => pane.flex_grow(1.0).flex_basis(px(0.0)).min_w(px(0.0)),
         };
 
-        Some(
+        let pane = if use_live {
+            pane.child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .when(
+                        column.as_ref().is_some_and(|column| column.centered),
+                        |row| row.justify_center(),
+                    )
+                    .child({
+                        let mut column_el =
+                            div().h_full().debug_selector(|| "editor-column".to_owned());
+                        column_el = match column {
+                            Some(column) => column_el.w(px(column.width)),
+                            None => column_el.w_full(),
+                        };
+                        column_el.child(
+                            div()
+                                .size_full()
+                                .debug_selector(|| "live-editor-view".to_owned())
+                                .child(
+                                    tuff_live::LiveEditor::new(app.live_editor_state().clone())
+                                        .caret_override(caret_offset),
+                                ),
+                        )
+                    }),
+            )
+        } else {
             pane.child(
                 div()
                     .w_full()
@@ -272,7 +301,10 @@ impl Module for Editor {
                         ),
                 )
             })
-            .when(command_line.is_some(), |pane| {
+        };
+
+        Some(
+            pane.when(command_line.is_some(), |pane| {
                 let line = command_line.unwrap_or_default();
                 let is_search = line.starts_with('/') || line.starts_with('?');
                 let count_label =

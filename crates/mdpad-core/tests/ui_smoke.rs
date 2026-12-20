@@ -2797,3 +2797,317 @@ fn vim_global_search_via_space_slash_and_grep(cx: &mut TestAppContext) {
     );
     drop(view);
 }
+
+#[gpui::test]
+fn live_preview_is_default_in_edit_mode_and_syncs_edits_format_and_undo(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("live-preview-edit");
+    let original = "# Title\n\nhello\n";
+    let note = sandbox.seed_note("note.md", original);
+    let (window, app) = open_focused(cx, Config::default(), &note);
+
+    // Switch to Edit mode: default config uses `tuff-live` Live Preview.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+
+    assert!(
+        cx.read(|cx| app.read(cx).uses_live_editor()),
+        "Live Preview must be the default editor in Edit mode when Vim is off"
+    );
+    let mut view = VisualTestContext::from_window(window, cx);
+    assert!(
+        view.debug_bounds("live-editor-view").is_some(),
+        "live-editor-view must be rendered in Edit mode"
+    );
+    drop(view);
+
+    // Edit through LiveEditorState and verify MdPad::content() updates.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.live_editor_state().update(cx, |live, cx| {
+                live.move_doc_end(false, cx);
+                live.insert_text("world", cx);
+            });
+        });
+    })
+    .expect("type in live editor");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\n\nhello\nworld");
+    assert!(cx.read(|cx| app.read(cx).is_dirty()));
+
+    // Apply Bold formatting inside Live Preview on "world".
+    let world_start = text_of(&app, cx).find("world").unwrap();
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.live_editor_state().update(cx, |live, cx| {
+                live.set_selected_range(world_start..(world_start + 5), cx);
+            });
+            app.format(mdpad_core::format::FormatAction::Bold, window, cx);
+        });
+    })
+    .expect("format bold in live editor");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\n\nhello\n**world**");
+
+    // Non-Vim Undo / Redo round-trip in Live Preview.
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| app.undo_non_vim(window, cx));
+    })
+    .expect("undo in live editor");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\n\nhello\nworld");
+
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| app.redo_non_vim(window, cx));
+    })
+    .expect("redo in live editor");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\n\nhello\n**world**");
+
+    // Switching Edit -> Split flushes content back to TextareaState.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Split, cx);
+        });
+    })
+    .expect("switch to split");
+    frame(cx, window);
+    assert!(!cx.read(|cx| app.read(cx).uses_live_editor()));
+    let ta_text = cx.read(|cx| app.read(cx).editor_state().read(cx).value().to_string());
+    assert_eq!(ta_text, "# Title\n\nhello\n**world**");
+
+    // Reveal policy & live_preview persist to config.toml.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_live_reveal(mdpad_core::config::LiveReveal::Line, cx);
+            app.set_live_preview(false, cx);
+        });
+    })
+    .expect("update live preview config");
+    let reloaded = Config::load();
+    assert_eq!(
+        reloaded.editor.live_reveal,
+        mdpad_core::config::LiveReveal::Line
+    );
+    assert!(!reloaded.editor.live_preview);
+}
+
+#[gpui::test]
+fn live_preview_works_with_vim_in_edit_mode(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("live-preview-vim");
+    let original = "# Title\nalpha beta\ngamma delta\n";
+    let note = sandbox.seed_note("note.md", original);
+    let mut config = Config::default();
+    config.editor.vim = true;
+    config.editor.live_preview = true;
+    let (window, app) = open_focused(cx, config, &note);
+
+    // Switch to Edit mode with Vim enabled: Live Preview MUST stay active.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    assert!(cx.read(|cx| app.read(cx).uses_live_editor()));
+    assert_eq!(
+        cx.read(|cx| app.read(cx).vim_mode()),
+        mdpad_core::app::VimMode::Normal
+    );
+    assert!(
+        cx.read(|cx| app
+            .read(cx)
+            .live_editor_state()
+            .read(cx)
+            .theme()
+            .block_cursor),
+        "Normal mode in Live Preview must render a block cursor"
+    );
+    let mut view = VisualTestContext::from_window(window, cx);
+    assert!(
+        view.debug_bounds("live-editor-view").is_some(),
+        "live-editor-view must be rendered in Edit mode with Vim"
+    );
+    drop(view);
+
+    // `j` moves to line 1 and latches `has_been_focused`.
+    press(cx, window, "j");
+    frame(cx, window);
+    assert!(cx.read(|cx| app.read(cx).live_editor_state().read(cx).has_been_focused()));
+    let cursor = cx.read(|cx| app.read(cx).live_editor_state().read(cx).cursor());
+    assert_eq!(cursor, "# Title\n".len());
+
+    // `i` -> INSERT (block cursor off) -> type -> Esc -> NORMAL (block cursor on).
+    press(cx, window, "i");
+    frame(cx, window);
+    assert_eq!(
+        cx.read(|cx| app.read(cx).vim_mode()),
+        mdpad_core::app::VimMode::Insert
+    );
+    assert!(!cx.read(|cx| app
+        .read(cx)
+        .live_editor_state()
+        .read(cx)
+        .theme()
+        .block_cursor));
+    type_text(cx, window, "X");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\nXalpha beta\ngamma delta\n");
+    press(cx, window, "escape");
+    frame(cx, window);
+    assert_eq!(
+        cx.read(|cx| app.read(cx).vim_mode()),
+        mdpad_core::app::VimMode::Normal
+    );
+    assert!(cx.read(|cx| app
+        .read(cx)
+        .live_editor_state()
+        .read(cx)
+        .theme()
+        .block_cursor));
+
+    // `u` undoes, `ctrl-r` redoes.
+    press(cx, window, "u");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), original);
+    press(cx, window, "ctrl-r");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\nXalpha beta\ngamma delta\n");
+
+    // `v` + `l` + `y` copies two chars; `d` in VisualLine (`V`) deletes line 1.
+    press(cx, window, "v");
+    press(cx, window, "l");
+    frame(cx, window);
+    assert_eq!(
+        cx.read(|cx| app.read(cx).vim_mode()),
+        mdpad_core::app::VimMode::Visual
+    );
+    press(cx, window, "y");
+    frame(cx, window);
+    assert_eq!(
+        cx.read(|cx| app.read(cx).vim_mode()),
+        mdpad_core::app::VimMode::Normal
+    );
+
+    press(cx, window, "V");
+    press(cx, window, "d");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "# Title\ngamma delta\n");
+
+    // `/` search populates live_editor search highlights; `:noh` clears them.
+    press(cx, window, "/");
+    type_text(cx, window, "gamma");
+    press(cx, window, "enter");
+    frame(cx, window);
+    assert_eq!(
+        cx.read(|cx| app
+            .read(cx)
+            .live_editor_state()
+            .read(cx)
+            .search_matches()
+            .len()),
+        1
+    );
+    press(cx, window, ":");
+    type_text(cx, window, "noh");
+    press(cx, window, "enter");
+    frame(cx, window);
+    assert!(cx.read(|cx| app
+        .read(cx)
+        .live_editor_state()
+        .read(cx)
+        .search_matches()
+        .is_empty()));
+
+    // Switching Edit -> Split flushes latest text to TextareaState.
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Split, cx);
+        });
+    })
+    .expect("switch to split");
+    frame(cx, window);
+    assert!(!cx.read(|cx| app.read(cx).uses_live_editor()));
+    let ta_text = cx.read(|cx| app.read(cx).editor_state().read(cx).value().to_string());
+    assert_eq!(ta_text, "# Title\ngamma delta\n");
+}
+
+#[gpui::test]
+fn live_preview_renders_image_widget_and_opens_wikilink(cx: &mut TestAppContext) {
+    // Valid minimal 1x1 transparent PNG.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let sandbox = Sandbox::new("live-preview-widgets");
+    std::fs::write(sandbox.root.join("pic.png"), TINY_PNG).expect("write png");
+    let alpha = sandbox.seed_note("alpha.md", "![pic](pic.png)\n\nSee [[beta]]\n");
+    let beta = sandbox.seed_note("beta.md", "# Beta note\n");
+
+    let mut config = Config::default();
+    config.editor.live_preview = true;
+    let (window, app) = open_focused(cx, config, &alpha);
+
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_vault_root(sandbox.root.to_path_buf(), cx);
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("setup live preview vault");
+    frame(cx, window);
+    frame(cx, window);
+
+    // Local image widget renders beneath the image line.
+    let mut view = VisualTestContext::from_window(window, cx);
+    let img_bounds = view.debug_bounds("live-image-widget");
+    assert!(
+        img_bounds.is_some_and(|b| b.size.height > px(8.) && b.size.width > px(8.)),
+        "live-image-widget must render with non-zero bounds, got {img_bounds:?}"
+    );
+    drop(view);
+
+    // Image dimension parser handles the PNG header accurately.
+    assert_eq!(
+        mdpad_core::images::local_image_dimensions("pic.png", Some(&sandbox.root), None),
+        Some((1, 1))
+    );
+
+    // Wikilink target resolves to beta.md and LinkClicked opens it.
+    let resolved = cx.read(|cx| {
+        app.read(cx)
+            .vault()
+            .and_then(|v| v.find_note_by_wikilink("beta"))
+    });
+    assert_eq!(resolved, Some(beta.clone()));
+
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.live_editor_state().update(cx, |_, cx| {
+                cx.emit(tuff_live::LiveEvent::LinkClicked {
+                    url: "beta".to_owned(),
+                    is_wikilink: true,
+                });
+            });
+        });
+    })
+    .expect("emit wikilink click");
+    frame(cx, window);
+    frame(cx, window);
+
+    assert_eq!(
+        cx.read(|cx| app.read(cx).current_path().map(Path::to_path_buf)),
+        Some(beta),
+        "emitting LinkClicked for [[beta]] must open beta.md"
+    );
+}

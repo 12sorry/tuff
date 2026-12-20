@@ -524,6 +524,137 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Read `(width, height)` in pixels from a local image file header (cached).
+///
+/// Supports PNG, GIF, BMP, WebP (VP8/VP8L/VP8X), and JPEG (SOF0/SOF1/SOF2) in
+/// pure safe Rust without decoding the full bitmap.
+pub fn local_image_dimensions(
+    src: &str,
+    base: Option<&Path>,
+    vault: Option<&Path>,
+) -> Option<(u32, u32)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    let lower = src.to_ascii_lowercase();
+    if lower.starts_with("data:") || lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    let resolved = base
+        .and_then(|b| local_image_path(src, b))
+        .filter(|p| cached_is_file(p))
+        .or_else(|| {
+            let root = vault?;
+            local_image_path(src, root)
+                .filter(|p| cached_is_file(p))
+                .or_else(|| {
+                    let raw = src.trim().strip_prefix("file://").unwrap_or(src.trim());
+                    let decoded = percent_decode(raw);
+                    find_in_vault_cached(root, &decoded)
+                })
+        })?;
+
+    static DIM_CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<(u32, u32)>>>> = OnceLock::new();
+    let cache = DIM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&resolved) {
+            return *hit;
+        }
+    }
+    let dims = read_image_header_dimensions(&resolved);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(resolved, dims);
+    }
+    dims
+}
+
+fn read_image_header_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64 * 1024];
+    let n = file.read(&mut buf).ok()?;
+    parse_image_dimensions(&buf[..n])
+}
+
+fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width u32 BE at 16, height u32 BE at 20).
+    if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // GIF: GIF87a / GIF89a (width u16 LE at 6, height u16 LE at 8).
+    if bytes.len() >= 10 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // BMP: BM + DIB header (width i32 LE at 18, height i32 LE at 22).
+    if bytes.len() >= 26 && &bytes[..2] == b"BM" {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // WebP: RIFF....WEBP
+    if bytes.len() >= 30 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" => {
+                let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+                let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8 " if bytes[23..26] == [0x9d, 0x01, 0x2a] => {
+                let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+                let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8L" if bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let w = (bits & 0x3fff) + 1;
+                let h = ((bits >> 14) & 0x3fff) + 1;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            _ => {}
+        }
+    }
+    // JPEG: scan segments for SOF0 / SOF1 / SOF2.
+    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xff {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            i += 2;
+            if marker == 0xff {
+                i -= 1;
+                continue;
+            }
+            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(marker, 0xc0..=0xc2) && seg_len >= 7 {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += seg_len;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

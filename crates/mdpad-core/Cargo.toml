@@ -15,6 +15,7 @@ toml_edit.workspace = true
 rfd.workspace = true
 data-url.workspace = true
 notify.workspace = true
+tuff-live.workspace = true
 
 [dev-dependencies]
 # `tests/ui_smoke.rs` drives the real UI in GPUI's headless test platform.

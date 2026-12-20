@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1868,6 +1868,8 @@ struct WasmMarkdownEnhancer {
     cache: Arc<Mutex<MathCache>>,
     /// Rendered code blocks, shared by every `apply` of this enhancer.
     block_cache: Arc<Mutex<CodeBlockCache>>,
+    /// Bumped whenever an async math or code-block render completes.
+    revision: Arc<AtomicU64>,
 }
 
 /// Bounded cache of rendered formulas: images are large, so the oldest entry
@@ -1959,6 +1961,7 @@ impl MarkdownEnhancer for WasmMarkdownEnhancer {
                 max_width,
                 scale,
                 cache: cache.clone(),
+                revision: self.revision.clone(),
             };
             view = view
                 .plugin(WasmMathPlugin {
@@ -1968,6 +1971,7 @@ impl MarkdownEnhancer for WasmMarkdownEnhancer {
                     max_width,
                     scale,
                     cache,
+                    revision: self.revision.clone(),
                 })
                 .plugin(block.clone())
                 .plugin(WasmDisplayParagraphPlugin { math: block });
@@ -1980,9 +1984,153 @@ impl MarkdownEnhancer for WasmMarkdownEnhancer {
                 max_width,
                 refresh_secs: self.refresh_secs,
                 cache: self.block_cache.clone(),
+                revision: self.revision.clone(),
             });
         }
         view
+    }
+
+    fn handles_math(&self) -> bool {
+        self.supports_math
+    }
+
+    fn handles_code_block(&self, lang: &str) -> bool {
+        let token = lang.split_whitespace().next().unwrap_or("");
+        self.code_blocks
+            .iter()
+            .any(|declared| declared.eq_ignore_ascii_case(token))
+    }
+
+    fn widget_revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn render_math(
+        &self,
+        tex: &str,
+        display: bool,
+        config: &Config,
+        width: f32,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        if !self.supports_math {
+            return None;
+        }
+        let size = config.preview.font_size.unwrap_or(config.ui.mono());
+        let max_width = width.max(120.0);
+        let scale = config.preview.math_scale.unwrap_or(1.2).clamp(0.4, 3.0);
+        let plugin = WasmMathPlugin {
+            host: self.host.clone(),
+            block: display,
+            size,
+            max_width,
+            scale,
+            cache: self.cache.clone(),
+            revision: self.revision.clone(),
+        };
+        let fg = theme_foreground(cx);
+        let bg = theme_background(cx);
+        let max_height = if display { None } else { Some(size * 1.8) };
+        match plugin.image(tex, &fg, &bg, max_height, cx) {
+            Some((image, _)) => Some(plugin.display_element(image)),
+            None => {
+                let colors = Theme::global(cx).colors;
+                let mono = theme_mono_font(cx);
+                Some(
+                    div()
+                        .w_full()
+                        .py(px(6.))
+                        .px(px(10.))
+                        .font_family(mono)
+                        .text_size(px(size * 0.9))
+                        .text_color(colors.muted_foreground)
+                        .child(tex.trim().to_owned())
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    fn render_code_block(
+        &self,
+        lang: &str,
+        code: &str,
+        config: &Config,
+        width: f32,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        if !self.handles_code_block(lang) {
+            return None;
+        }
+        let size = config.preview.font_size.unwrap_or(config.ui.mono());
+        let max_width = width.max(120.0);
+        let plugin = WasmCodeBlockPlugin {
+            host: self.host.clone(),
+            langs: self.code_blocks.clone(),
+            size,
+            max_width,
+            refresh_secs: self.refresh_secs,
+            cache: self.block_cache.clone(),
+            revision: self.revision.clone(),
+        };
+        let theme = Theme::global(cx);
+        let colors = theme.colors;
+        let fg = hex_color(colors.foreground);
+        let bg = hex_color(colors.background);
+        let mono = theme.mono_font_family.clone();
+        let source = CodeBlockSource {
+            lang: lang.to_owned(),
+            code: code.to_owned(),
+        };
+        Some(match plugin.rendered(&source, &fg, &bg, cx) {
+            Some(RenderedBlock::Svg(image)) => div()
+                .w(px(max_width))
+                .flex()
+                .justify_center()
+                .child(
+                    img(ImageSource::Image(image))
+                        .object_fit(ObjectFit::Contain)
+                        .max_w(relative(1.0)),
+                )
+                .into_any_element(),
+            Some(RenderedBlock::Widgets(widgets)) => {
+                let mut column = div()
+                    .w(px(max_width))
+                    .p(px(10.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.background)
+                    .flex()
+                    .flex_col()
+                    .gap_1();
+                let mut counter = 0usize;
+                for widget in &widgets {
+                    if let Some(el) = render_preview_widget(
+                        widget,
+                        &colors,
+                        size * 0.9,
+                        &mono,
+                        self.host.id,
+                        &mut counter,
+                    ) {
+                        column = column.child(el);
+                    }
+                }
+                column.into_any_element()
+            }
+            None => div()
+                .w(px(max_width))
+                .p(px(10.))
+                .border_1()
+                .border_color(colors.border)
+                .font_family(mono)
+                .text_size(px(size * 0.85))
+                .text_color(colors.muted_foreground)
+                .child(format!("Rendering {lang}…"))
+                .into_any_element(),
+        })
     }
 }
 
@@ -2000,6 +2148,7 @@ struct WasmMathPlugin {
     max_width: f32,
     scale: f32,
     cache: Arc<Mutex<MathCache>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl WasmMathPlugin {
@@ -2042,6 +2191,7 @@ impl WasmMathPlugin {
         if should_spawn {
             let host = self.host.clone();
             let cache = self.cache.clone();
+            let revision = self.revision.clone();
             let tex = tex.to_owned();
             let fg = fg.to_owned();
             let bg = bg.to_owned();
@@ -2093,6 +2243,7 @@ impl WasmMathPlugin {
                         guard.insert(key, entry);
                     }
                 }
+                revision.fetch_add(1, Ordering::Release);
                 cx.update(|cx| cx.refresh_windows());
             })
             .detach();
@@ -2633,6 +2784,7 @@ struct WasmCodeBlockPlugin {
     max_width: f32,
     refresh_secs: Option<u64>,
     cache: Arc<Mutex<CodeBlockCache>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl WasmCodeBlockPlugin {
@@ -2675,6 +2827,7 @@ impl WasmCodeBlockPlugin {
         if should_spawn {
             let host = self.host.clone();
             let cache = self.cache.clone();
+            let revision = self.revision.clone();
             let lang = block.lang.clone();
             let code = block.code.clone();
             let fg = fg.to_owned();
@@ -2714,6 +2867,7 @@ impl WasmCodeBlockPlugin {
                         guard.insert(key, entry);
                     }
                 }
+                revision.fetch_add(1, Ordering::Release);
                 cx.update(|cx| cx.refresh_windows());
             })
             .detach();
@@ -2989,6 +3143,7 @@ impl Module for WasmPlugin {
             refresh_secs: self.refresh_secs,
             cache: Arc::new(Mutex::new(MathCache::default())),
             block_cache: Arc::new(Mutex::new(CodeBlockCache::default())),
+            revision: Arc::new(AtomicU64::new(0)),
         }))
     }
 

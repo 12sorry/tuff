@@ -1,0 +1,16 @@
+[package]
+name = "tuff-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone Obsidian-style live-preview Markdown editor widget for GPUI"
+
+[dependencies]
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
+
+[lints]
+workspace = true
