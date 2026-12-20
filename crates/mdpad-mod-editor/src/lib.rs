@@ -132,6 +132,7 @@ impl Module for Editor {
         };
 
         let pane = if use_live {
+            let live_list = app.live_editor_state().read(cx).list_state();
             pane.child(
                 div()
                     .w_full()
@@ -158,6 +159,15 @@ impl Module for Editor {
                                 ),
                         )
                     }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(14.))
+                    .child(gpui_kit::base::Scrollbar::vertical(&live_list).viewport_from_layout()),
             )
         } else {
             pane.child(

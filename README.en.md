@@ -12,7 +12,7 @@ For compatibility, the binary and config/data directories still use `mdpad` (`/u
 
 ## Features
 
-- **Three modes (`EDIT`, `SPLIT`, `READ`)** with scroll sync. Task checkboxes are clickable right in read mode and immediately update the source file and autosave.
+- **Three modes (`EDIT`, `SPLIT`, `READ`)** with scroll sync. `EDIT` defaults to a custom Obsidian-style **Live Preview** (standalone reusable crate [`tuff-live`](./crates/tuff-live/README.md)) with selectable syntax reveal (`PerSpan` / `PerLine` / `AlwaysRaw`), native GFM tables, inline images, math, WASM code blocks, `Ctrl+Click` links/`[[wikilinks]]`, and full Vim support. Task checkboxes are clickable in both Live Preview and `READ`.
 - **Obsidian-style vault**: folder/note tree in the sidebar with create, rename, duplicate, drag-and-drop, and delete to `<vault>/.trash` (or permanent delete if configured).
 - **Search and quick jump**: quick switcher (`Ctrl+P`), in-document search (`Ctrl+F` or `/` and `?` in Vim with live highlights across all modes), and full-text vault search (`Ctrl+Shift+F`, `Space /`, `:grep`).
 - **Vim mode & unified non-Vim Undo**: full Vim layer with Cyrillic keymap (`langmap`), or regular editing with unified `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` (covering typing, formatting, and preview checkboxes).

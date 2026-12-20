@@ -7,6 +7,14 @@ use std::ops::Range;
 
 use crate::buffer::TextBuffer;
 
+/// Column alignment for a GFM pipe table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlign {
+    Left,
+    Center,
+    Right,
+}
+
 /// Structural classification of a single logical Markdown line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -66,6 +74,14 @@ pub enum LineKind {
     MathSingleLine {
         /// Inner TeX byte range between opening and closing `$$`.
         content: Range<usize>,
+    },
+    TableRow {
+        /// Logical line range (start..end exclusive) of the entire GFM table.
+        block_lines: Range<usize>,
+        /// Zero-based row index inside the table (`0` = header, `1` = delimiter, `2+` = body).
+        row_index: usize,
+        /// Column alignments parsed from the delimiter row.
+        alignments: Vec<TableAlign>,
     },
 }
 
@@ -389,8 +405,144 @@ impl DocumentSyntax {
             }
         }
 
+        // Post-pass: group consecutive GFM pipe-table lines (`header`, `| --- |`, `body...`).
+        let mut i = 0usize;
+        while i + 1 < count {
+            if lines[i].kind == LineKind::Body && lines[i + 1].kind == LineKind::Body {
+                let header_text = &buffer.as_str()[lines[i].doc_range.clone()];
+                let delim_text = &buffer.as_str()[lines[i + 1].doc_range.clone()];
+                if header_text.contains('|') {
+                    if let Some(alignments) = parse_table_delimiter(delim_text) {
+                        let header_cells = parse_table_cells(header_text, lines[i].doc_range.start);
+                        if header_cells.len() == alignments.len() {
+                            let mut end = i + 2;
+                            while end < count && lines[end].kind == LineKind::Body {
+                                let row_text = &buffer.as_str()[lines[end].doc_range.clone()];
+                                if row_text.trim().is_empty() || !row_text.contains('|') {
+                                    break;
+                                }
+                                end += 1;
+                            }
+                            let block_lines = i..end;
+                            for (r, line) in lines[i..end].iter_mut().enumerate() {
+                                line.kind = LineKind::TableRow {
+                                    block_lines: block_lines.clone(),
+                                    row_index: r,
+                                    alignments: alignments.clone(),
+                                };
+                                if r == 1 {
+                                    line.inlines.clear();
+                                }
+                            }
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+
         Self { lines }
     }
+}
+
+/// Split a GFM pipe-table row into trimmed cell UTF-8 byte ranges relative to `base`.
+///
+/// Respects escaped pipes (`\|`) and pipes inside inline backtick spans (`` `a | b` ``).
+pub fn parse_table_cells(line: &str, base: usize) -> Vec<Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut end = bytes.len();
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    if start < end && bytes[start] == b'|' {
+        start += 1;
+    }
+    if end > start && bytes[end - 1] == b'|' {
+        // Only strip trailing `|` if it is not escaped by an odd number of backslashes.
+        let mut bs = 0usize;
+        let mut k = end - 1;
+        while k > start && bytes[k - 1] == b'\\' {
+            bs += 1;
+            k -= 1;
+        }
+        if bs.is_multiple_of(2) {
+            end -= 1;
+        }
+    }
+
+    let mut cells = Vec::new();
+    let mut cell_start = start;
+    let mut i = start;
+    while i < end {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < end {
+            i += 2;
+            continue;
+        }
+        if b == b'`' {
+            let run = count_run(bytes, i, b'`');
+            if let Some(close) = find_closing_backticks(&bytes[..end], i + run, run) {
+                i = close + run;
+                continue;
+            }
+            i += run;
+            continue;
+        }
+        if b == b'|' {
+            cells.push(trim_byte_range(bytes, base, cell_start, i));
+            cell_start = i + 1;
+        }
+        i += 1;
+    }
+    cells.push(trim_byte_range(bytes, base, cell_start, end));
+    cells
+}
+
+fn trim_byte_range(bytes: &[u8], base: usize, mut s: usize, mut e: usize) -> Range<usize> {
+    while s < e && matches!(bytes[s], b' ' | b'\t') {
+        s += 1;
+    }
+    while e > s && matches!(bytes[e - 1], b' ' | b'\t') {
+        e -= 1;
+    }
+    (base + s)..(base + e)
+}
+
+fn parse_table_delimiter(line: &str) -> Option<Vec<TableAlign>> {
+    if !line.contains('|') {
+        return None;
+    }
+    let cells = parse_table_cells(line, 0);
+    if cells.is_empty() {
+        return None;
+    }
+    let mut aligns = Vec::with_capacity(cells.len());
+    for range in cells {
+        let cell = &line[range];
+        if cell.is_empty() {
+            return None;
+        }
+        let left_colon = cell.starts_with(':');
+        let right_colon = cell.ends_with(':');
+        let inner = cell.strip_prefix(':').unwrap_or(cell);
+        let inner = inner.strip_suffix(':').unwrap_or(inner);
+        if inner.is_empty() || !inner.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        let align = match (left_colon, right_colon) {
+            (true, true) => TableAlign::Center,
+            (false, true) => TableAlign::Right,
+            _ => TableAlign::Left,
+        };
+        aligns.push(align);
+    }
+    Some(aligns)
 }
 
 fn parse_single_line_math(line: &str, base: usize) -> Option<Range<usize>> {

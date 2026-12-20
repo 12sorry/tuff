@@ -310,21 +310,27 @@ impl LiveEditorState {
             crate::syntax::LineKind::CodeFence { block_lines, .. }
             | crate::syntax::LineKind::CodeLine { block_lines }
             | crate::syntax::LineKind::MathFence { block_lines, .. }
-            | crate::syntax::LineKind::MathLine { block_lines } => {
+            | crate::syntax::LineKind::MathLine { block_lines }
+            | crate::syntax::LineKind::TableRow { block_lines, .. } => {
                 crate::projection::block_intersects_selection(&self.syntax, block_lines, sel)
             }
             _ => crate::projection::line_intersects_selection(&line.doc_range, sel),
         }
     }
 
-    /// Focus the editor and move the cursor onto `line_ix` (unfolding any collapsed widget).
-    pub fn focus_line(&mut self, line_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Focus the editor and move the cursor onto `byte_offset` (unfolding any collapsed block).
+    pub fn focus_offset(
+        &mut self,
+        byte_offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_handle.focus(window, cx);
         self.has_been_focused = true;
-        let line_ix = line_ix.min(self.buffer.line_count().saturating_sub(1));
-        let start = self.buffer.line_range(line_ix).start;
+        let clamped = self.buffer.clamp_char_boundary(byte_offset);
+        let line_ix = self.buffer.byte_to_line(clamped);
         let old_lines = self.selection_line_range(&self.selection);
-        self.selection = start..start;
+        self.selection = clamped..clamped;
         self.selection_reversed = false;
         self.extra_selections.clear();
         self.goal_x = None;
@@ -334,6 +340,13 @@ impl LiveEditorState {
         self.list_state.scroll_to_reveal_item(line_ix);
         cx.emit(LiveEvent::CursorMoved);
         cx.notify();
+    }
+
+    /// Focus the editor and move the cursor onto `line_ix` (unfolding any collapsed widget).
+    pub fn focus_line(&mut self, line_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let line_ix = line_ix.min(self.buffer.line_count().saturating_sub(1));
+        let start = self.buffer.line_range(line_ix).start;
+        self.focus_offset(start, window, cx);
     }
 
     /// Borrow the active widget provider, if any.
@@ -1173,7 +1186,8 @@ impl LiveEditorState {
                     crate::syntax::LineKind::CodeFence { block_lines, .. }
                     | crate::syntax::LineKind::CodeLine { block_lines }
                     | crate::syntax::LineKind::MathFence { block_lines, .. }
-                    | crate::syntax::LineKind::MathLine { block_lines } => {
+                    | crate::syntax::LineKind::MathLine { block_lines }
+                    | crate::syntax::LineKind::TableRow { block_lines, .. } => {
                         lo = lo.min(block_lines.start);
                         hi = hi.max(block_lines.end.min(count));
                     }

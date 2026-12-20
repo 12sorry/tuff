@@ -18,6 +18,8 @@ pub use projection::{
     ProjectionContext, RevealPolicy, SpanStyle, StyledSpan,
 };
 pub use state::{LineGeometryCache, LiveEditorState, PaintedLineGeometry, ScrollAlign};
-pub use syntax::{scan_inlines, DocumentSyntax, InlineSpan, LineKind, LineSyntax};
+pub use syntax::{
+    parse_table_cells, scan_inlines, DocumentSyntax, InlineSpan, LineKind, LineSyntax, TableAlign,
+};
 pub use theme::LiveTheme;
 pub use widget::{BlockWidgetContext, BlockWidgetProvider, LiveEvent};

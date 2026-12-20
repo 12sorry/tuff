@@ -34,6 +34,18 @@ fn main() {
 }
 ```
 
+## Таблица и математика
+
+| Фича | Режим | Статус |
+| :--- | :---: | ---: |
+| Bold / Italic / Code | `PerSpan` | Готово |
+| Wikilinks `[[a\|b]]` | `PerLine` | Готово |
+| Формулы $E = mc^2$ | `AlwaysRaw` | Готово |
+
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+
 Незакрытая ссылка [broken](https://example.com остаётся видимой, а строка ниже не ломается:
 [ref]: https://example.com
 "#;

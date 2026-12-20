@@ -316,3 +316,63 @@ fn collapsed_widget_focuses_source_and_arrow_keys_unfold_math_block(cx: &mut Tes
         assert_eq!(s.cursor(), "Intro\n".len());
     });
 }
+
+#[gpui::test]
+fn gfm_table_renders_widget_and_unfolds_on_cell_focus_or_arrow_entry(cx: &mut TestAppContext) {
+    let text = "Intro\n| Name | Value |\n| :--- | ---: |\n| Alpha | 42 |\nOutro";
+    let (window, editor) = mount(cx, text);
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.set_selected_range(0..0, cx);
+        });
+    })
+    .unwrap();
+    draw(cx, window);
+
+    // Inactive table collapses raw rows and renders native table widget.
+    editor.read_with(cx, |s, _| {
+        assert!(s.projection_for_line(1).hide_entire_line);
+        assert!(s.projection_for_line(2).hide_entire_line);
+        assert!(s.projection_for_line(3).hide_entire_line);
+    });
+    let mut view = gpui::VisualTestContext::from_window(window, cx);
+    let table_bounds = view.debug_bounds("live-table-widget");
+    assert!(
+        table_bounds.is_some_and(|b| b.size.width > px(80.) && b.size.height > px(30.)),
+        "live-table-widget must render with non-zero bounds, got {table_bounds:?}"
+    );
+    drop(view);
+
+    // Clicking a cell focuses directly at that cell's byte offset and unfolds the table.
+    let val_offset = text.find("42").unwrap();
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |s, cx| {
+            s.focus_offset(val_offset, window, cx);
+        });
+    })
+    .unwrap();
+    draw(cx, window);
+    editor.read_with(cx, |s, _| {
+        assert_eq!(s.cursor(), val_offset);
+        assert!(!s.projection_for_line(1).hide_entire_line);
+        assert!(!s.projection_for_line(2).hide_entire_line);
+        assert!(!s.projection_for_line(3).hide_entire_line);
+    });
+
+    // Moving cursor up from Outro also unfolds the table.
+    let outro_pos = text.find("Outro").unwrap();
+    cx.update_window(window, |_, _, cx| {
+        editor.update(cx, |s, cx| {
+            s.set_selected_range(outro_pos..outro_pos, cx);
+            assert!(s.projection_for_line(1).hide_entire_line);
+            s.move_up(false, cx);
+        });
+    })
+    .unwrap();
+    draw(cx, window);
+    editor.read_with(cx, |s, _| {
+        assert!(!s.projection_for_line(1).hide_entire_line);
+        assert!(!s.projection_for_line(3).hide_entire_line);
+    });
+}

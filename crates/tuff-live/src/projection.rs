@@ -440,6 +440,44 @@ pub fn project_line(
                 });
             }
         }
+        LineKind::TableRow {
+            block_lines,
+            row_index,
+            ..
+        } => {
+            let block_active =
+                ctx.focused_ever && block_intersects_selection(syntax, block_lines, ctx.selection);
+            let search_hits_table = block_match_hit(syntax, block_lines, ctx.search_matches);
+            let collapsed =
+                ctx.policy != RevealPolicy::AlwaysRaw && !block_active && !search_hits_table;
+            if collapsed {
+                hide_entire_line = true;
+                edits.push(RangeEdit {
+                    doc: doc_range.clone(),
+                    repl: Replacement::Hidden,
+                });
+            } else {
+                base_style.code = true;
+                code_block = Some(CodeBlockEdge {
+                    is_first_visible: *row_index == 0,
+                    is_last_visible: line_ix + 1 == block_lines.end,
+                    lang_badge: None,
+                });
+                if *row_index == 1 {
+                    edits.push(RangeEdit {
+                        doc: doc_range.clone(),
+                        repl: Replacement::Dimmed,
+                    });
+                } else {
+                    for pipe in table_pipe_ranges(line_text, doc_range.start) {
+                        edits.push(RangeEdit {
+                            doc: pipe,
+                            repl: Replacement::Dimmed,
+                        });
+                    }
+                }
+            }
+        }
         LineKind::Body => {
             if ctx.has_image_widget
                 && ctx.policy != RevealPolicy::AlwaysRaw
@@ -877,6 +915,38 @@ fn block_match_hit(
     let start = syntax.lines[block_lines.start].doc_range.start;
     let end = syntax.lines[block_lines.end - 1].doc_range.end;
     any_match_intersects(matches, &(start..end))
+}
+
+fn table_pipe_ranges(line: &str, base: usize) -> Vec<Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut pipes = Vec::new();
+    let mut i = 0usize;
+    let mut in_ticks: Option<usize> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if b == b'`' {
+            let mut run = 0usize;
+            while i + run < bytes.len() && bytes[i + run] == b'`' {
+                run += 1;
+            }
+            match in_ticks {
+                None => in_ticks = Some(run),
+                Some(open) if open == run => in_ticks = None,
+                Some(_) => {}
+            }
+            i += run;
+            continue;
+        }
+        if in_ticks.is_none() && b == b'|' {
+            pipes.push((base + i)..(base + i + 1));
+        }
+        i += 1;
+    }
+    pipes
 }
 
 fn code_block_info(

@@ -462,3 +462,86 @@ fn link_targets_and_consecutive_marker_hop() {
     assert_eq!(p.next_visible_doc_pos(before_stars, &buf), hi_start);
     assert_eq!(p.prev_visible_doc_pos(hi_start, &buf), before_stars);
 }
+
+#[test]
+fn gfm_table_parsing_alignment_collapse_and_reveal() {
+    use tuff_live::{parse_table_cells, TableAlign};
+
+    let row = r"| left \| esc | `a | b` | right |";
+    let cells = parse_table_cells(row, 0);
+    assert_eq!(cells.len(), 3);
+    assert_eq!(&row[cells[0].clone()], r"left \| esc");
+    assert_eq!(&row[cells[1].clone()], "`a | b`");
+    assert_eq!(&row[cells[2].clone()], "right");
+
+    let doc = "Intro\n| A | B | C |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |\nOutro";
+    let buf = TextBuffer::new(doc);
+    let syn = DocumentSyntax::parse(&buf);
+    for r in 1..=3 {
+        match &syn.lines[r].kind {
+            LineKind::TableRow {
+                block_lines,
+                row_index,
+                alignments,
+            } => {
+                assert_eq!(*block_lines, 1..4);
+                assert_eq!(*row_index, r - 1);
+                assert_eq!(
+                    alignments,
+                    &[TableAlign::Left, TableAlign::Center, TableAlign::Right]
+                );
+            }
+            other => panic!("expected TableRow at line {r}, got {other:?}"),
+        }
+    }
+
+    // Inactive table collapses all 3 lines.
+    let end = doc.len();
+    let ctx_inactive = ProjectionContext {
+        selection: &(end..end),
+        focused_ever: true,
+        composing: false,
+        search_matches: &[],
+        policy: RevealPolicy::PerSpan,
+        heading_marks: false,
+        mono_task_markers: false,
+        has_image_widget: false,
+        has_math_widget: false,
+        code_fence_is_widget: false,
+    };
+    for r in 1..=3 {
+        assert!(project_line(&buf, &syn, r, &ctx_inactive).hide_entire_line);
+    }
+
+    // Active cursor inside table unfolds all rows.
+    let inside = doc.find("| 1").unwrap();
+    let ctx_active = ProjectionContext {
+        selection: &(inside..inside),
+        ..ctx_inactive
+    };
+    for r in 1..=3 {
+        assert!(!project_line(&buf, &syn, r, &ctx_active).hide_entire_line);
+    }
+
+    // AlwaysRaw keeps table unfolded even when inactive.
+    let ctx_raw = ProjectionContext {
+        policy: RevealPolicy::AlwaysRaw,
+        ..ctx_inactive
+    };
+    assert!(!project_line(&buf, &syn, 1, &ctx_raw).hide_entire_line);
+
+    // Column mismatch rejects table.
+    let bad = "| A | B |\n| --- | --- | --- |\n| 1 | 2 |";
+    let bad_syn = DocumentSyntax::parse(&TextBuffer::new(bad));
+    assert_eq!(bad_syn.lines[0].kind, LineKind::Body);
+    assert_eq!(bad_syn.lines[1].kind, LineKind::Body);
+
+    // Search match inside table unfolds all rows.
+    let match_pos = doc.find("2").unwrap();
+    let match_range = match_pos..(match_pos + 1);
+    let ctx_search = ProjectionContext {
+        search_matches: std::slice::from_ref(&match_range),
+        ..ctx_inactive
+    };
+    assert!(!project_line(&buf, &syn, 1, &ctx_search).hide_entire_line);
+}

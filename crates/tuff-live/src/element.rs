@@ -7,15 +7,16 @@ use std::sync::Arc;
 
 use gpui_kit::{
     div, fill, list, point, px, size, App, AvailableSpace, Bounds, Element, ElementId,
-    ElementInputHandler, Entity, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
-    StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine,
+    ElementInputHandler, Entity, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
+    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, SharedString, StrikethroughStyle, Styled, StyledText, TextAlign, TextRun,
+    UnderlineStyle, Window, WrappedLine,
 };
 
 use crate::projection::{AtomKind, Bias, LineProjection, MapSegment};
 use crate::state::{LineGeometryCache, LiveEditorState, PaintedLineGeometry};
-use crate::syntax::LineKind;
+use crate::syntax::{parse_table_cells, scan_inlines, InlineSpan, LineKind, TableAlign};
 use crate::theme::LiveTheme;
 
 /// Virtualized Obsidian-style live-preview Markdown editor element.
@@ -297,6 +298,46 @@ fn render_line_row(
     });
 
     let collapsed = proj.hide_entire_line;
+    let table_data = if collapsed {
+        if let LineKind::TableRow {
+            block_lines,
+            row_index: 0,
+            alignments,
+        } = &proj.kind
+        {
+            let s = state.read(cx);
+            let source = s.value();
+            let col_count = alignments.len();
+            let mut rows: Vec<(bool, Vec<(usize, String)>)> = Vec::new();
+            for row_ix in block_lines.clone() {
+                if row_ix == block_lines.start + 1 {
+                    // Skip delimiter row (`| --- |`).
+                    continue;
+                }
+                let Some(row_syn) = s.syntax().lines.get(row_ix) else {
+                    continue;
+                };
+                let row_text = &source[row_syn.doc_range.clone()];
+                let parsed = parse_table_cells(row_text, row_syn.doc_range.start);
+                let mut cells = Vec::with_capacity(col_count);
+                for c in 0..col_count {
+                    if let Some(range) = parsed.get(c) {
+                        cells.push((range.start, source[range.clone()].to_owned()));
+                    } else {
+                        cells.push((row_syn.doc_range.end, String::new()));
+                    }
+                }
+                rows.push((row_ix == block_lines.start, cells));
+            }
+            Some((rows, alignments.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let table_theme = theme.clone();
     let line_elem = LiveLineElement {
         line_ix,
         proj,
@@ -312,6 +353,17 @@ fn render_line_row(
         search_matches,
         search_current,
     };
+
+    if let Some((rows, alignments)) = table_data {
+        let table_el = render_gfm_table(state, rows, &alignments, &table_theme);
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(line_elem)
+            .child(table_el)
+            .into_any_element();
+    }
 
     if let Some(widget) = extra_widget {
         let widget_el = if collapsed {
@@ -337,6 +389,297 @@ fn render_line_row(
             .into_any_element()
     } else {
         line_elem.into_any_element()
+    }
+}
+
+fn render_gfm_table(
+    state: &Entity<LiveEditorState>,
+    rows: Vec<(bool, Vec<(usize, String)>)>,
+    alignments: &[TableAlign],
+    theme: &LiveTheme,
+) -> gpui_kit::AnyElement {
+    let outer_border = theme.hr.opacity(0.45);
+    let header_border = theme.hr.opacity(0.65);
+    let row_border = theme.hr.opacity(0.28);
+    let zebra_bg = theme.code_bg.opacity(0.32);
+
+    let mut table = div()
+        .w_full()
+        .my(px(4.))
+        .border_1()
+        .border_color(outer_border)
+        .flex()
+        .flex_col()
+        .debug_selector(|| "live-table-widget".to_owned());
+
+    let mut body_idx = 0usize;
+    for (row_pos, (is_header, cells)) in rows.into_iter().enumerate() {
+        let mut row_el = div().w_full().flex().flex_row();
+        if is_header {
+            row_el = row_el
+                .bg(theme.code_bg)
+                .border_b_1()
+                .border_color(header_border);
+        } else {
+            if body_idx % 2 == 1 {
+                row_el = row_el.bg(zebra_bg);
+            }
+            if row_pos > 1 {
+                row_el = row_el.border_t_1().border_color(row_border);
+            }
+            body_idx += 1;
+        }
+        for (col_idx, (doc_start, cell_text)) in cells.into_iter().enumerate() {
+            let align = alignments.get(col_idx).copied().unwrap_or(TableAlign::Left);
+            let state_click = state.clone();
+            let mut cell = div()
+                .flex_1()
+                .min_w_0()
+                .px(px(10.))
+                .py(px(5.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(theme.font_size))
+                .text_color(theme.foreground)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    state_click.update(cx, |s, cx| s.focus_offset(doc_start, window, cx));
+                    cx.stop_propagation();
+                });
+            cell = match align {
+                TableAlign::Left => cell.justify_start(),
+                TableAlign::Center => cell.justify_center(),
+                TableAlign::Right => cell.justify_end(),
+            };
+            if col_idx > 0 {
+                cell = cell.border_l_1().border_color(row_border);
+            }
+            cell = cell.child(render_table_cell(&cell_text, theme, is_header));
+            row_el = row_el.child(cell);
+        }
+        table = table.child(row_el);
+    }
+
+    table.into_any_element()
+}
+
+fn render_table_cell(raw: &str, theme: &LiveTheme, is_header: bool) -> gpui_kit::AnyElement {
+    let spans = scan_inlines(raw, 0);
+    let mut plain = String::with_capacity(raw.len());
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut cursor = 0usize;
+
+    let push_hl = |highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
+                   range: Range<usize>,
+                   style: HighlightStyle| {
+        if !range.is_empty() {
+            highlights.push((range, style));
+        }
+    };
+
+    for sp in spans {
+        let full = sp.full_range().clone();
+        if full.start > cursor {
+            let chunk = &raw[cursor..full.start];
+            let s = plain.len();
+            plain.push_str(chunk);
+            if is_header {
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        match sp {
+            InlineSpan::BoldItalic { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        font_style: Some(FontStyle::Italic),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Bold { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Italic { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        font_style: Some(FontStyle::Italic),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Strike { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        strikethrough: Some(StrikethroughStyle {
+                            color: Some(theme.foreground),
+                            thickness: px(1.),
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Code { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        color: Some(theme.code_fg),
+                        background_color: Some(theme.code_bg),
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Highlight { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        background_color: Some(theme.highlight_bg),
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Link { label, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[label]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        color: Some(theme.link),
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        underline: Some(UnderlineStyle {
+                            color: Some(theme.link),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::WikiLink { target, alias, .. } => {
+                let shown = alias.unwrap_or(target);
+                let s = plain.len();
+                plain.push_str(&raw[shown]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        color: Some(theme.link),
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        underline: Some(UnderlineStyle {
+                            color: Some(theme.link),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Math { content, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[content]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        color: Some(theme.code_fg),
+                        font_style: Some(FontStyle::Italic),
+                        font_weight: is_header.then_some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Escape { slash, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[slash.end..full.end]);
+                if is_header {
+                    push_hl(
+                        &mut highlights,
+                        s..plain.len(),
+                        HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            InlineSpan::Image { alt, .. } => {
+                let s = plain.len();
+                plain.push_str(&raw[alt]);
+                push_hl(
+                    &mut highlights,
+                    s..plain.len(),
+                    HighlightStyle {
+                        color: Some(theme.muted_marker),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        cursor = full.end;
+    }
+    if cursor < raw.len() {
+        let s = plain.len();
+        plain.push_str(&raw[cursor..]);
+        if is_header {
+            push_hl(
+                &mut highlights,
+                s..plain.len(),
+                HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    if plain.is_empty() {
+        return div().child(" ").into_any_element();
+    }
+    if highlights.is_empty() {
+        div().child(plain).into_any_element()
+    } else {
+        StyledText::new(plain)
+            .with_highlights(highlights)
+            .into_any_element()
     }
 }
 
@@ -387,7 +730,12 @@ impl LiveLineElement {
             LineKind::ListItem { indent, .. } | LineKind::TaskItem { indent, .. } => {
                 (*indent as f32) * 8.0
             }
-            LineKind::CodeLine { .. } | LineKind::CodeFence { .. } => 12.0,
+            LineKind::CodeLine { .. }
+            | LineKind::CodeFence { .. }
+            | LineKind::MathFence { .. }
+            | LineKind::MathLine { .. }
+            | LineKind::MathSingleLine { .. }
+            | LineKind::TableRow { .. } => 12.0,
             _ => 0.0,
         }
     }
@@ -510,7 +858,12 @@ fn shape_line_for(
 
     let is_code_block_line = matches!(
         proj.kind,
-        LineKind::CodeLine { .. } | LineKind::CodeFence { .. }
+        LineKind::CodeLine { .. }
+            | LineKind::CodeFence { .. }
+            | LineKind::MathFence { .. }
+            | LineKind::MathLine { .. }
+            | LineKind::MathSingleLine { .. }
+            | LineKind::TableRow { .. }
     );
     let (text, runs) = if proj.visual_text.is_empty() {
         // Shape a single space on empty lines so WrappedLine has valid line metrics
