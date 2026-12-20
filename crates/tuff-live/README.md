@@ -11,6 +11,8 @@ Built around a single canonical UTF-8 buffer and a pure-Rust bidirectional proje
   - Inline spans: `***`/`**`/`*`/`__`/`_`, `~~strike~~`, multi-backtick `` `code` ``, `==highlight==`, `[links](url)` with balanced parentheses, `[[wikilink|alias]]`, `![alt](url)` / `![[image|width]]`, `\` escapes.
   - Display math (`$$ ... $$`, single-line `$$expr$$`) and inline math (`$expr$`, skipping currency like `$5 and $10`).
   - Native **GFM pipe tables** with column alignments (`:---`, `:---:`, `---:`), escaped pipes `\|`, backtick cells, inline Markdown formatting, and click-to-edit per cell.
+  - **Obsidian callouts** (`> [!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`, `[!INFO]`, `[!IMPORTANT]`, `[!QUOTE]`): colored accent bar, tinted background, localized uppercase default labels via `LiveTheme::callout_labels` (EN/RU), unfolding to raw syntax when active or in `AlwaysRaw`.
+  - **Inline `<svg>...</svg>` blocks** (single-line and multi-line, unclosed-EOF safe, rendered via `BlockWidgetProvider`).
 - **User-selectable reveal policies (`RevealPolicy`)**:
   - `PerSpan` — Obsidian-style (reveal only the span touched by the caret/selection).
   - `PerLine` — reveal all inline syntax on the active line (including links, wikilinks, highlights).
@@ -21,6 +23,8 @@ Built around a single canonical UTF-8 buffer and a pure-Rust bidirectional proje
   - `PageUp` / `PageDown` (with `Shift`), `Ctrl+Delete` (delete word forward), smart `Enter` list/task continuation (and empty-item exit), `Tab` / `Shift+Tab` list indent/outdent (`set_smart_lists`).
   - `read-until-focus` latch (inactive document renders cleanly until focused once).
   - Mouse-drag freeze (syntax does not shift under the pointer while selecting).
+  - Full-pane mouse capture and window-level drag selection with `LiveEditor::content_column(width, centered)` and `content_padding(horizontal, vertical)` (zero dead zones around centered text columns).
+  - `Ctrl`/`Cmd`-hover pointer cursor and URL tooltip on links and `[[wikilinks]]`.
   - IME composing guard (`EntityInputHandler`, full UTF-8 <-> UTF-16 conversion for Cyrillic/CJK/emoji).
   - Search-aware reveal (`set_search_highlights`).
   - Soft-wrap measured layout (`request_measured_layout` with per-frame `WrappedLine` cache).

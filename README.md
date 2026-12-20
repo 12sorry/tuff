@@ -12,7 +12,7 @@
 
 ## Что умеет
 
-- **Три режима (`EDIT`, `SPLIT`, `READ`)** с синхронизацией прокрутки. В режиме `EDIT` по умолчанию работает собственный **Live Preview** в стиле Obsidian (отдельный переиспользуемый крейт [`tuff-live`](./crates/tuff-live/README.md)) с выбором режима раскрытия синтаксиса (`PerSpan` / `PerLine` / `AlwaysRaw`), таблицами, картинками, формулами, WASM-блоками кода, кликабельными `Ctrl+Click` ссылками/`[[wikilinks]]` и поддержкой Vim. В `READ` можно кликать по чекбоксам задач.
+- **Три режима (`EDIT`, `SPLIT`, `READ`)** с синхронизацией прокрутки. В режиме `EDIT` по умолчанию работает собственный **Live Preview** в стиле Obsidian (отдельный переиспользуемый крейт [`tuff-live`](./crates/tuff-live/README.md)) с выбором режима раскрытия синтаксиса (`PerSpan` / `PerLine` / `AlwaysRaw`), нативными GFM-таблицами, Obsidian callout'ами (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]` и др.), inline `<svg>`, картинками, формулами, WASM-блоками кода, кликабельными `Ctrl+Click` ссылками/`[[wikilinks]]` с URL-тултипом и поддержкой Vim. В тулбаре есть расширенный набор инструментов и быстрые переключатели `LIVE`/`SRC` и `SPAN`/`LINE`/`RAW`. В `READ` можно кликать по чекбоксам задач.
 - **Хранилище в стиле Obsidian**: дерево заметок и папок в сайдбаре, создание, переименование, дублирование, перетаскивание мышью, удаление в `<vault>/.trash` (или сразу с диска, если так настроить).
 - **Поиск и быстрые переходы**: быстрый переключатель заметок (`Ctrl+P`), поиск по тексту (`Ctrl+F` или `/` и `?` в Vim с подсветкой во всех режимах), полнотекстовый поиск по хранилищу (`Ctrl+Shift+F`, `Space /`, `:grep`).
 - **Vim-режим и обычный Undo**: полноценный Vim-слой с русской раскладкой (`langmap`), либо привычный режим с единым `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` (для набора, форматирования и чекбоксов).
@@ -24,7 +24,7 @@
 
 ## Переиспользуемый крейт `tuff-live`
 
-Движок Live Preview вынесен в отдельный крейт [`crates/tuff-live`](./crates/tuff-live/README.md) без зависимости от `mdpad-core` (встроенные Undo/Redo, GFM-таблицы, подсветка кода, IME, `PerSpan`/`PerLine`/`AlwaysRaw`). Можно подключить прямо из этого репозитория:
+Движок Live Preview вынесен в отдельный крейт [`crates/tuff-live`](./crates/tuff-live/README.md) без зависимости от `mdpad-core` (встроенные Undo/Redo, GFM-таблицы, callout'ы, inline `<svg>`, подсветка кода, `Ctrl`-hover URL-тултип, IME, `PerSpan`/`PerLine`/`AlwaysRaw`). Можно подключить прямо из этого репозитория:
 
 ```toml
 [dependencies]
@@ -90,6 +90,7 @@ install -Dm644 packaging/tuff.desktop ~/.local/share/applications/tuff.desktop
 | `Ctrl + Z` / `Ctrl + Shift + Z` / `Ctrl + Y` | Отменить / вернуть правку (без Vim) |
 | `Ctrl + B` / `Ctrl + I` / `Ctrl + K` | Жирный / курсив / ссылка |
 | `Ctrl + E` | Показать или скрыть сайдбар |
+| `Ctrl + Shift + E` | Переключить Live Preview / исходный код (в Vim: `Space E` / `Space l`) |
 | `Ctrl + 1` / `2` / `3` | Режимы `EDIT` / `SPLIT` / `READ` |
 | `Ctrl + H` / `Ctrl + L` | Перевести фокус в сайдбар / обратно в редактор |
 
