@@ -432,6 +432,10 @@ pub struct MdPad {
     pub(crate) vim_recording: Option<(char, Vec<Keystroke>)>,
     pub(crate) vim_last_macro: Option<char>,
     pub(crate) vim_macro_depth: usize,
+    /// Last text written to or read from the OS clipboard by `tuff`, used to
+    /// detect external clipboard changes when pressing `p` in Normal mode
+    /// without clobbering internal linewise/blockwise `dd` + `p` flows.
+    pub(crate) last_clipboard_sync: Option<String>,
     /// Flush the newest draft when the platform quits; see `MdPad::new`.
     _quit_flush: Subscription,
     _subscription: Subscription,
@@ -681,6 +685,7 @@ impl MdPad {
             vim_recording: None,
             vim_last_macro: None,
             vim_macro_depth: 0,
+            last_clipboard_sync: None,
             _quit_flush: quit_flush,
             _subscription: subscription,
             _live_subscription: live_subscription,
@@ -3252,7 +3257,11 @@ impl MdPad {
         self.suppress_typing_undo = true;
         self.content = updated.clone();
         if self.uses_live_editor() {
+            let scroll_top = self.live_editor.read(cx).list_state().logical_scroll_top();
             self.sync_to_live_editor(Some(caret..caret), cx);
+            self.live_editor.update(cx, |state, _| {
+                state.list_state().scroll_to(scroll_top);
+            });
             self.textarea_stale = true;
         } else {
             self.editor.update(cx, |state, cx| {
@@ -4910,7 +4919,7 @@ impl Render for MdPad {
                 }
                 // Clicking non-focusable chrome (sidebar rows, toolbar, status
                 // bar) must not leave the window without a focused element.
-                let editor = this.editor.read(cx).presentation().focus_handle().clone();
+                let editor = this.active_editor_focus_handle(cx);
                 let focused = window.focused(cx);
                 let ours = focused
                     .as_ref()
@@ -5236,14 +5245,14 @@ fn bind_user_keys(cx: &mut App) {
         }
     }
 
-    let insert_inner_context = KeyBindingContextPredicate::parse("vim-insert > Input")
+    let insert_context = KeyBindingContextPredicate::parse("vim-insert")
         .ok()
         .map(Rc::new);
     for keys in ["ctrl-v", "ctrl-shift-v"] {
         if let Ok(binding) = KeyBinding::load(
             keys,
             Box::new(VimPaste),
-            insert_inner_context.clone(),
+            insert_context.clone(),
             false,
             None,
             cx,

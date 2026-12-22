@@ -3365,3 +3365,114 @@ fn live_editor_left_layout_respects_padding(cx: &mut TestAppContext) {
         pane.left().as_f32()
     );
 }
+
+#[gpui::test]
+fn vim_clipboard_works_in_live_preview_across_modes(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new("vim-clipboard-live");
+    let note = sandbox.seed_note("note.md", "alpha\nbeta\ngamma\n");
+    let mut config = Config::default();
+    config.editor.vim = true;
+    config.editor.live_preview = true;
+    let (window, app) = open_focused(cx, config, &note);
+    cx.update_window(window, |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.set_mode(mdpad_core::store::ViewMode::Edit, cx);
+        });
+    })
+    .expect("switch to edit");
+    frame(cx, window);
+    frame(cx, window);
+
+    // 1. `yy` copies line to the OS clipboard.
+    press(cx, window, "y");
+    press(cx, window, "y");
+    frame(cx, window);
+    let clip = cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        clip.as_deref(),
+        Some("alpha\n"),
+        "yy must mirror to OS clipboard"
+    );
+
+    // 2. Internal `dd` + `p` still swaps lines without being broken by OS clipboard mirror.
+    press(cx, window, "d");
+    press(cx, window, "d");
+    press(cx, window, "p");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), "beta\nalpha\ngamma\n");
+
+    // 3. Updating OS clipboard externally makes `p` paste the new external text.
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("EXT".to_owned()));
+    });
+    press(cx, window, "g");
+    press(cx, window, "g");
+    press(cx, window, "p");
+    frame(cx, window);
+    assert!(
+        text_of(&app, cx).starts_with("EXT"),
+        "p must detect external clipboard update: {:?}",
+        text_of(&app, cx)
+    );
+
+    // 4. `"+p` in Visual mode replaces the selection with OS clipboard text.
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("REPLACED".to_owned()));
+    });
+    press(cx, window, "g");
+    press(cx, window, "g");
+    press(cx, window, "v");
+    press(cx, window, "l");
+    press(cx, window, "l");
+    press(cx, window, "\"");
+    press(cx, window, "+");
+    press(cx, window, "p");
+    frame(cx, window);
+    assert!(
+        text_of(&app, cx).starts_with("REPLACED"),
+        "\"+p in Visual mode must replace selection with OS clipboard: {:?}",
+        text_of(&app, cx)
+    );
+    assert_eq!(vim_mode(&app, cx), VimMode::Normal);
+
+    // 5. `Ctrl+Shift+V` in Normal mode pastes from OS clipboard.
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("CSV!".to_owned()));
+    });
+    press(cx, window, "ctrl-shift-v");
+    frame(cx, window);
+    assert!(
+        text_of(&app, cx).starts_with("CSV!"),
+        "Ctrl+Shift+V in Normal mode must paste OS clipboard: {:?}",
+        text_of(&app, cx)
+    );
+
+    // 6. `Ctrl+V` in Insert mode pastes from OS clipboard and `u` undoes it.
+    let before_insert = text_of(&app, cx);
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("INS!".to_owned()));
+    });
+    press(cx, window, "i");
+    press(cx, window, "ctrl-v");
+    frame(cx, window);
+    assert!(
+        text_of(&app, cx).contains("INS!"),
+        "Ctrl+V in Insert mode must paste OS clipboard: {:?}",
+        text_of(&app, cx)
+    );
+    press(cx, window, "escape");
+    press(cx, window, "u");
+    frame(cx, window);
+    assert_eq!(text_of(&app, cx), before_insert);
+
+    // 7. `Ctrl+C` in Visual mode copies the selection to the OS clipboard.
+    press(cx, window, "g");
+    press(cx, window, "g");
+    press(cx, window, "v");
+    press(cx, window, "l");
+    press(cx, window, "l");
+    press(cx, window, "ctrl-c");
+    frame(cx, window);
+    let copied = cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("CSV"));
+}

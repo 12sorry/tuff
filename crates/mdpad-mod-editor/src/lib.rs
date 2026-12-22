@@ -94,7 +94,13 @@ impl Module for Editor {
             .h_full()
             .bg(background)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let handled = this.handle_vim_key(event, window, cx);
+                let handled = if this.vim_enabled() {
+                    this.handle_vim_key(event, window, cx)
+                } else if this.uses_live_editor() {
+                    this.handle_live_image_paste(event, window, cx)
+                } else {
+                    false
+                };
                 this.vim_sync_readonly(cx);
                 if handled {
                     window.prevent_default();

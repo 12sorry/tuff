@@ -186,6 +186,104 @@ impl MdPad {
         normalized
     }
 
+    /// Normalize a Ctrl/Cmd shortcut key across Latin and Russian layouts.
+    fn vim_ctrl_key(event: &KeyDownEvent) -> String {
+        let raw = event.keystroke.key.as_str();
+        let mapped = if raw.chars().count() == 1 {
+            vim_langmap(raw)
+        } else if let Some(ch) = event
+            .keystroke
+            .key_char
+            .as_deref()
+            .and_then(|value| value.chars().next())
+            .filter(|ch| ch.is_alphabetic() && !ch.is_ascii())
+        {
+            vim_langmap(&ch.to_string())
+        } else {
+            raw.to_owned()
+        };
+        mapped.to_ascii_lowercase()
+    }
+
+    fn write_system_clipboard(&mut self, text: String, cx: &App) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+        self.last_clipboard_sync = Some(text);
+    }
+
+    fn vim_read_paste_register(&mut self, target: Option<char>, cx: &App) -> crate::vim::Register {
+        let read_os = || cx.read_from_clipboard().and_then(|item| item.text());
+        if matches!(target, Some('+') | Some('*')) {
+            return if let Some(text) = read_os() {
+                self.last_clipboard_sync = Some(text.clone());
+                crate::vim::Register {
+                    text,
+                    linewise: false,
+                    blockwise: false,
+                }
+            } else {
+                crate::vim::Register::default()
+            };
+        }
+        if target.is_some() {
+            return self.vim.read_register(target).unwrap_or_default();
+        }
+        let local = self.vim.read_register(None).unwrap_or_default();
+        if local.text.is_empty() {
+            if let Some(text) = read_os().filter(|t| !t.is_empty()) {
+                self.last_clipboard_sync = Some(text.clone());
+                return crate::vim::Register {
+                    text,
+                    linewise: false,
+                    blockwise: false,
+                };
+            }
+            return local;
+        }
+        if self.last_clipboard_sync.is_some() {
+            if let Some(ext) = read_os().filter(|t| !t.is_empty()) {
+                if self.last_clipboard_sync.as_deref() != Some(ext.as_str()) {
+                    self.last_clipboard_sync = Some(ext.clone());
+                    return crate::vim::Register {
+                        text: ext,
+                        linewise: false,
+                        blockwise: false,
+                    };
+                }
+            }
+        }
+        local
+    }
+
+    /// Intercept Ctrl/Cmd+V image or file-path pastes in non-Vim `LiveEditor`.
+    pub fn handle_live_image_paste(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = event.keystroke.modifiers;
+        if !(mods.control || mods.platform) || mods.alt {
+            return false;
+        }
+        if Self::vim_ctrl_key(event) != "v" {
+            return false;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let has_media = clipboard.entries().iter().any(|entry| {
+            matches!(
+                entry,
+                ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
+            )
+        });
+        if !has_media {
+            return false;
+        }
+        self.vim_paste_clipboard(window, cx);
+        true
+    }
+
     pub fn handle_vim_key(
         &mut self,
         event: &KeyDownEvent,
@@ -261,12 +359,34 @@ impl MdPad {
                 }
                 return true;
             }
-            if modifiers.control && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let cursor = self.vim_cursor(cx);
-                    self.vim_insert_at(cursor, &text, window, cx);
+            if (modifiers.control || modifiers.platform) && !modifiers.alt {
+                let ctrl_key = Self::vim_ctrl_key(event);
+                match ctrl_key.as_str() {
+                    "v" => {
+                        self.vim_paste_clipboard(window, cx);
+                        return true;
+                    }
+                    "c" => {
+                        let text = self.ed_selected_text(cx);
+                        if !text.is_empty() {
+                            self.write_system_clipboard(text, cx);
+                            self.toast(self.lang().t("Скопировано", "Copied"));
+                        }
+                        return true;
+                    }
+                    "x" => {
+                        let range = self.ed_selected_range(cx);
+                        if range.start != range.end {
+                            let text = self.ed_selected_text(cx);
+                            self.write_system_clipboard(text, cx);
+                            self.vim_push_undo(cx);
+                            self.ed_replace_range(range, "", window, cx);
+                            self.toast(self.lang().t("Вырезано", "Cut"));
+                        }
+                        return true;
+                    }
+                    _ => {}
                 }
-                return true;
             }
             if key == "escape" || (modifiers.control && key == "[") {
                 let current = self.ed_value(cx);
@@ -331,29 +451,90 @@ impl MdPad {
             cx.notify();
             return true;
         }
-        if modifiers.control {
-            match key {
-                "v" => {
+        if (modifiers.control || modifiers.platform) && !modifiers.alt {
+            let ctrl_key = Self::vim_ctrl_key(event);
+            match ctrl_key.as_str() {
+                "v" if modifiers.shift || modifiers.platform => {
+                    self.vim_paste_clipboard(window, cx);
+                    return true;
+                }
+                "v" if modifiers.control => {
                     self.vim_block_start(cx);
                     return true;
                 }
-                "r" => {
+                "c" => {
+                    if self.vim.mode() == VimMode::VisualBlock {
+                        let text = self.vim_block_text();
+                        if !text.is_empty() {
+                            self.write_system_clipboard(text.clone(), cx);
+                            self.vim.write_block_register(None, text);
+                            self.toast(self.lang().t("Блок скопирован", "Block copied"));
+                        }
+                        let cursor = self.vim_block_bounds().map(|(r0, _, c0, _)| {
+                            let content = self.content.clone();
+                            vim_offset_at_row_col(&content, r0, c0)
+                        });
+                        self.vim_exit_block(cx);
+                        if let Some(cursor) = cursor {
+                            self.set_vim_cursor(cursor, cx);
+                        }
+                        return true;
+                    }
+                    let range = self.ed_selected_range(cx);
+                    if range.start != range.end {
+                        let text = self.ed_selected_text(cx);
+                        let linewise = self.vim.mode() == VimMode::VisualLine;
+                        self.write_system_clipboard(text.clone(), cx);
+                        self.vim.write_register(None, text, linewise, false);
+                        self.toast(self.lang().t("Скопировано", "Copied"));
+                        if matches!(self.vim.mode(), VimMode::Visual | VimMode::VisualLine) {
+                            self.vim_exit_visual_start(cx);
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                "x" => {
+                    if self.vim.mode() == VimMode::VisualBlock {
+                        let text = self.vim_block_text();
+                        if !text.is_empty() {
+                            self.write_system_clipboard(text, cx);
+                        }
+                        self.vim_block_delete(window, cx);
+                        return true;
+                    }
+                    let range = self.ed_selected_range(cx);
+                    if range.start != range.end {
+                        let text = self.ed_selected_text(cx);
+                        let linewise = self.vim.mode() == VimMode::VisualLine;
+                        self.write_system_clipboard(text, cx);
+                        self.vim_push_undo(cx);
+                        self.vim_delete_range(range.start, range.end, linewise, window, cx);
+                        self.toast(self.lang().t("Вырезано", "Cut"));
+                        if matches!(self.vim.mode(), VimMode::Visual | VimMode::VisualLine) {
+                            self.vim_exit_visual_start(cx);
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                "r" if modifiers.control && !modifiers.shift => {
                     self.vim_redo_last(window, cx);
                     return true;
                 }
-                "d" => {
+                "d" if modifiers.control && !modifiers.shift => {
                     self.vim_page_move(true, true, window, cx);
                     return true;
                 }
-                "u" => {
+                "u" if modifiers.control && !modifiers.shift => {
                     self.vim_page_move(false, true, window, cx);
                     return true;
                 }
-                "f" => {
+                "f" if modifiers.control && !modifiers.shift => {
                     self.vim_page_move(true, false, window, cx);
                     return true;
                 }
-                "b" => {
+                "b" if modifiers.control && !modifiers.shift => {
                     self.vim_page_move(false, false, window, cx);
                     return true;
                 }
@@ -1217,17 +1398,18 @@ impl MdPad {
                 }
                 self.vim_exit_visual_start(cx);
             }
-            "p" => {
-                let text = self
-                    .vim
-                    .read_register(None)
-                    .map(|value| value.text)
-                    .unwrap_or_default();
+            "p" | "P" => {
+                let target = self.vim.take_register();
+                let value = self.vim_read_paste_register(target, cx);
+                if value.text.is_empty() {
+                    self.toast(self.lang().t("Буфер обмена пуст", "Clipboard is empty"));
+                    return true;
+                }
                 let range = self.ed_selected_range(cx);
                 if range.start != range.end {
                     self.vim_push_undo(cx);
                     self.vim_delete_range(range.start, range.end, false, window, cx);
-                    self.vim_insert_at(range.start, &text, window, cx);
+                    self.vim_insert_at(range.start, &value.text, window, cx);
                 }
                 self.vim_exit_visual_start(cx);
             }
@@ -1814,8 +1996,11 @@ impl MdPad {
         let text = self.vim_block_text();
         if !text.is_empty() {
             let target = self.vim.take_register();
+            if target.is_none() || matches!(target, Some('+') | Some('*')) {
+                self.write_system_clipboard(text.clone(), cx);
+            }
             self.vim.write_block_register(target, text);
-            self.toast("Блок скопирован");
+            self.toast(self.lang().t("Блок скопирован", "Block copied"));
         }
         let cursor = self.vim_block_bounds().map(|(r0, _, c0, _)| {
             let text = self.content.clone();
@@ -1829,12 +2014,9 @@ impl MdPad {
 
     fn vim_block_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.vim.take_register();
-        let text = self
-            .vim
-            .read_register(target)
-            .map(|value| value.text)
-            .unwrap_or_default();
+        let text = self.vim_read_paste_register(target, cx).text;
         if text.is_empty() {
+            self.toast(self.lang().t("Буфер обмена пуст", "Clipboard is empty"));
             return;
         }
         let Some((r0, _, c0, _)) = self.vim_block_bounds() else {
@@ -1856,6 +2038,11 @@ impl MdPad {
     ) -> bool {
         let mapped = self.vim_normalize(event);
         let key = mapped.as_str();
+        if key == "\"" {
+            self.vim.begin_register_prefix();
+            cx.notify();
+            return true;
+        }
         if key == "escape" || (event.keystroke.modifiers.control && key == "[") {
             let text = self.content.clone();
             if let Some((r0, _, c0, _)) = self.vim_block_bounds() {
@@ -1904,7 +2091,7 @@ impl MdPad {
             "c" | "s" => self.vim_block_change(window, cx),
             "I" | "i" => self.vim_block_insert(false, window, cx),
             "A" | "a" => self.vim_block_insert(true, window, cx),
-            "p" => self.vim_block_paste(window, cx),
+            "p" | "P" => self.vim_block_paste(window, cx),
             "v" | "V" => self.vim_exit_block(cx),
             _ => {}
         }
@@ -2833,8 +3020,9 @@ impl MdPad {
     }
 
     pub fn vim_paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.lang();
         let Some(clipboard) = cx.read_from_clipboard() else {
-            self.toast("Буфер обмена пуст");
+            self.toast(lang.t("Буфер обмена пуст", "Clipboard is empty"));
             return;
         };
         for entry in clipboard.entries() {
@@ -2851,16 +3039,55 @@ impl MdPad {
             }
         }
         let Some(text) = clipboard.text() else {
-            self.toast("Буфер обмена пуст");
+            self.toast(lang.t("Буфер обмена пуст", "Clipboard is empty"));
             return;
         };
         if text.is_empty() {
             return;
         }
+        self.last_clipboard_sync = Some(text.clone());
         self.vim_push_undo(cx);
-        let cursor = self.vim_cursor(cx);
-        self.vim_insert_at(cursor, &text, window, cx);
-        self.toast("Вставлено из буфера");
+        match self.vim.mode() {
+            VimMode::Visual | VimMode::VisualLine if self.config.editor.vim => {
+                let range = self.ed_selected_range(cx);
+                if range.start != range.end {
+                    self.ed_replace_range(range.clone(), &text, window, cx);
+                    self.vim_exit_visual_to(Some(range.start + text.len()), cx);
+                } else {
+                    let cursor = self.vim_cursor(cx);
+                    self.vim_insert_at(cursor, &text, window, cx);
+                    self.vim_exit_visual_to(Some(cursor + text.len()), cx);
+                }
+            }
+            VimMode::VisualBlock if self.config.editor.vim => {
+                self.vim_exit_block(cx);
+                let cursor = self.vim_cursor(cx);
+                self.vim_insert_at(cursor, &text, window, cx);
+            }
+            VimMode::Insert => {
+                let range = self.ed_selected_range(cx);
+                if range.start != range.end {
+                    self.ed_replace_range(range, &text, window, cx);
+                } else {
+                    let cursor = self.vim_cursor(cx);
+                    self.vim_insert_at(cursor, &text, window, cx);
+                }
+            }
+            _ if !self.config.editor.vim => {
+                let range = self.ed_selected_range(cx);
+                if range.start != range.end {
+                    self.ed_replace_range(range, &text, window, cx);
+                } else {
+                    let cursor = self.vim_cursor(cx);
+                    self.vim_insert_at(cursor, &text, window, cx);
+                }
+            }
+            _ => {
+                let cursor = self.vim_cursor(cx);
+                self.vim_insert_at(cursor, &text, window, cx);
+            }
+        }
+        self.toast(lang.t("Вставлено из буфера", "Pasted from clipboard"));
     }
 
     pub fn vim_block_visual_command(&mut self, cx: &mut Context<Self>) {
@@ -3013,20 +3240,19 @@ impl MdPad {
                 self.vim.begin_insert('i', self.ed_value(cx));
                 self.vim.set_mode(VimMode::Insert);
             }
-            "p" => {
-                let text = self
-                    .vim
-                    .read_register(None)
-                    .map(|value| value.text)
-                    .unwrap_or_default();
-                let range = self.ed_selected_range(cx);
-                if !text.is_empty() {
-                    self.vim_push_undo(cx);
-                    if range.start != range.end {
-                        self.vim_delete_range(range.start, range.end, true, window, cx);
-                    }
-                    self.vim_insert_at(range.start, &text, window, cx);
+            "p" | "P" => {
+                let target = self.vim.take_register();
+                let value = self.vim_read_paste_register(target, cx);
+                if value.text.is_empty() {
+                    self.toast(self.lang().t("Буфер обмена пуст", "Clipboard is empty"));
+                    return true;
                 }
+                let range = self.ed_selected_range(cx);
+                self.vim_push_undo(cx);
+                if range.start != range.end {
+                    self.vim_delete_range(range.start, range.end, true, window, cx);
+                }
+                self.vim_insert_at(range.start, &value.text, window, cx);
                 self.vim_exit_visual_start(cx);
             }
             ">" => self.vim_visual_shift(true, window, cx),
@@ -3048,8 +3274,8 @@ impl MdPad {
 
     fn vim_store(&mut self, text: String, linewise: bool, delete: bool, cx: &App) {
         let target = self.vim.take_register();
-        if matches!(target, Some('+') | Some('*')) {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+        if matches!(target, Some('+') | Some('*')) || (target.is_none() && !delete) {
+            self.write_system_clipboard(text.clone(), cx);
         }
         self.vim.write_register(target, text, linewise, delete);
     }
@@ -3062,26 +3288,9 @@ impl MdPad {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clipboard_value = || {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .map(|text| crate::vim::Register {
-                    text,
-                    linewise: false,
-                    blockwise: false,
-                })
-        };
-        let mut value = if matches!(target, Some('+') | Some('*')) {
-            clipboard_value()
-        } else {
-            self.vim.read_register(target)
-        }
-        .unwrap_or_default();
-        if value.text.is_empty() && target.is_none() {
-            value = clipboard_value().unwrap_or_default();
-        }
+        let value = self.vim_read_paste_register(target, cx);
         if value.text.is_empty() {
-            self.toast("Буфер обмена пуст");
+            self.toast(self.lang().t("Буфер обмена пуст", "Clipboard is empty"));
             return;
         }
         if value.blockwise {

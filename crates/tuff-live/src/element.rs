@@ -583,8 +583,24 @@ fn render_gfm_table(
     let row_border = theme.hr.opacity(0.28);
     let zebra_bg = theme.code_bg.opacity(0.32);
 
+    let col_count = alignments.len();
+    let mut max_chars = vec![4usize; col_count];
+    for (_, cells) in &rows {
+        for (col_idx, (_, cell_text)) in cells.iter().enumerate() {
+            if let Some(slot) = max_chars.get_mut(col_idx) {
+                *slot = (*slot).max(cell_text.chars().count());
+            }
+        }
+    }
+    let col_weights: Vec<f32> = max_chars
+        .into_iter()
+        .map(|len| len.clamp(8, 44) as f32)
+        .collect();
+
     let mut table = div()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .my(px(4.))
         .border_1()
         .border_color(outer_border)
@@ -594,7 +610,7 @@ fn render_gfm_table(
 
     let mut body_idx = 0usize;
     for (row_pos, (is_header, cells)) in rows.into_iter().enumerate() {
-        let mut row_el = div().w_full().flex().flex_row();
+        let mut row_el = div().w_full().min_w_0().flex().flex_row().items_stretch();
         if is_header {
             row_el = row_el
                 .bg(theme.code_bg)
@@ -611,25 +627,31 @@ fn render_gfm_table(
         }
         for (col_idx, (doc_start, cell_text)) in cells.into_iter().enumerate() {
             let align = alignments.get(col_idx).copied().unwrap_or(TableAlign::Left);
+            let weight = col_weights.get(col_idx).copied().unwrap_or(12.0);
             let state_click = state.clone();
             let mut cell = div()
-                .flex_1()
+                .flex_basis(px(0.))
+                .flex_grow(weight)
                 .min_w_0()
+                .overflow_hidden()
                 .px(px(10.))
                 .py(px(5.))
                 .flex()
-                .items_center()
+                .flex_col()
+                .justify_center()
                 .cursor_pointer()
                 .text_size(px(theme.font_size))
+                .line_height(px(theme.line_height_for(theme.font_size)))
                 .text_color(theme.foreground)
+                .debug_selector(move || format!("live-table-cell-{row_pos}-{col_idx}"))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     state_click.update(cx, |s, cx| s.focus_offset(doc_start, window, cx));
                     cx.stop_propagation();
                 });
             cell = match align {
-                TableAlign::Left => cell.justify_start(),
-                TableAlign::Center => cell.justify_center(),
-                TableAlign::Right => cell.justify_end(),
+                TableAlign::Left => cell.text_left(),
+                TableAlign::Center => cell.text_center(),
+                TableAlign::Right => cell.text_right(),
             };
             if col_idx > 0 {
                 cell = cell.border_l_1().border_color(row_border);
@@ -852,16 +874,21 @@ fn render_table_cell(raw: &str, theme: &LiveTheme, is_header: bool) -> gpui_kit:
         }
     }
 
-    if plain.is_empty() {
-        return div().child(" ").into_any_element();
-    }
-    if highlights.is_empty() {
-        div().child(plain).into_any_element()
+    let inner = if plain.is_empty() {
+        div().child(" ").into_any_element()
+    } else if highlights.is_empty() {
+        div().w_full().min_w_0().child(plain).into_any_element()
     } else {
         StyledText::new(plain)
             .with_highlights(highlights)
             .into_any_element()
-    }
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .child(inner)
+        .into_any_element()
 }
 
 struct LiveLineElement {

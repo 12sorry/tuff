@@ -378,6 +378,80 @@ fn gfm_table_renders_widget_and_unfolds_on_cell_focus_or_arrow_entry(cx: &mut Te
 }
 
 #[gpui::test]
+fn gfm_table_cells_stay_within_table_bounds_and_do_not_overlap(cx: &mut TestAppContext) {
+    let text = "Intro\n\
+| Col | Value | Source |\n\
+| --- | --- | --- |\n\
+| C++ | **C++17** (`CMAKE_CXX_STANDARD 17`) very long description text | `CMakeLists.txt`, `libs/postgresConnector/CMakeLists.txt`, `spdlancet/CMakeLists.txt` |\n\
+| Qt | Qt 5.15 (`find_package(Qt5 COMPONENTS Core Gui Widgets Sql Network)`) | `src/guiLancet/CMakeLists.txt`, `libs/postgresConnector/CMakeLists.txt` |\n\
+Outro";
+    struct NarrowHost {
+        editor: Entity<LiveEditorState>,
+    }
+    impl Render for NarrowHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .w(px(420.))
+                .h(px(600.))
+                .child(LiveEditor::new(self.editor.clone()))
+        }
+    }
+    let window = cx.open_window(size(px(420.), px(600.)), |_, cx| {
+        let editor = cx.new(|cx| {
+            let mut s = LiveEditorState::new(text, cx);
+            s.set_selected_range(0..0, cx);
+            s
+        });
+        NarrowHost { editor }
+    });
+    let window: AnyWindowHandle = window.into();
+    draw(cx, window);
+    draw(cx, window);
+
+    let mut view = gpui::VisualTestContext::from_window(window, cx);
+    let table = view
+        .debug_bounds("live-table-widget")
+        .expect("live-table-widget drawn");
+    let selectors = [
+        [
+            "live-table-cell-0-0",
+            "live-table-cell-0-1",
+            "live-table-cell-0-2",
+        ],
+        [
+            "live-table-cell-1-0",
+            "live-table-cell-1-1",
+            "live-table-cell-1-2",
+        ],
+        [
+            "live-table-cell-2-0",
+            "live-table-cell-2-1",
+            "live-table-cell-2-2",
+        ],
+    ];
+    for row in selectors {
+        let mut prev_right: Option<gpui::Pixels> = None;
+        for sel in row {
+            let cell = view
+                .debug_bounds(sel)
+                .unwrap_or_else(|| panic!("missing {sel}"));
+            assert!(cell.size.height > px(0.), "{sel} has zero height: {cell:?}");
+            assert!(
+                cell.right() <= table.right() + px(1.),
+                "{sel} overflows table right edge: cell={cell:?}, table={table:?}"
+            );
+            if let Some(prev_r) = prev_right {
+                assert!(
+                    prev_r <= cell.left() + px(1.),
+                    "{sel} overlaps previous cell: prev_right={prev_r:?}, cell={cell:?}"
+                );
+            }
+            prev_right = Some(cell.right());
+        }
+    }
+}
+
+#[gpui::test]
 fn builtin_undo_redo_and_host_disable(cx: &mut TestAppContext) {
     let (window, editor) = mount(cx, "hello");
     cx.update_window(window, |_, window, cx| {
