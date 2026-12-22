@@ -1,6 +1,6 @@
 //! Pure-Rust unit tests for `TextBuffer`, `DocumentSyntax`, and `LineProjection`.
 
-use tuff_live::{
+use tuff_live_core::{
     project_line, Bias, DocumentSyntax, LineKind, ProjectionContext, RevealPolicy, TextBuffer,
 };
 
@@ -12,7 +12,7 @@ fn proj(
     focused: bool,
     heading_marks: bool,
     mono_tasks: bool,
-) -> tuff_live::LineProjection {
+) -> tuff_live_core::LineProjection {
     let buf = TextBuffer::new(text);
     let syn = DocumentSyntax::parse(&buf);
     let ctx = ProjectionContext {
@@ -474,7 +474,7 @@ fn link_targets_and_consecutive_marker_hop() {
 
 #[test]
 fn gfm_table_parsing_alignment_collapse_and_reveal() {
-    use tuff_live::{parse_table_cells, TableAlign};
+    use tuff_live_core::{parse_table_cells, TableAlign};
 
     let row = r"| left \| esc | `a | b` | right |";
     let cells = parse_table_cells(row, 0);
@@ -575,31 +575,102 @@ fn word_range_at_handles_cyrillic_latin_punct_and_empty_line() {
 }
 
 #[test]
-fn basic_code_highlighter_is_utf8_safe_and_sorted() {
-    use tuff_live::{BasicCodeHighlighter, CodeHighlighter, LiveTheme};
+fn tokenize_code_line_is_utf8_safe_and_sorted() {
+    use tuff_live_core::{tokenize_code_line, CodeTokenKind};
 
-    let hl = BasicCodeHighlighter::from_theme(&LiveTheme::tuff_dark());
     let line = r#"let msg = "Привет 🌍"; // коммент 42"#;
-    let spans = hl.highlight_line("rust", line);
-    assert!(!spans.is_empty());
+    let tokens = tokenize_code_line("rust", line);
+    assert!(!tokens.is_empty());
 
     let mut prev_end = 0usize;
-    for sp in &spans {
-        assert!(sp.range.start >= prev_end);
-        assert!(sp.range.end <= line.len());
-        assert!(line.is_char_boundary(sp.range.start));
-        assert!(line.is_char_boundary(sp.range.end));
-        prev_end = sp.range.end;
+    for tok in &tokens {
+        assert!(tok.range.start >= prev_end);
+        assert!(tok.range.end <= line.len());
+        assert!(line.is_char_boundary(tok.range.start));
+        assert!(line.is_char_boundary(tok.range.end));
+        prev_end = tok.range.end;
     }
-    assert_eq!(&line[spans[0].range.clone()], "let");
-    assert_eq!(spans[0].color, hl.keyword);
-    assert!(spans.iter().any(|s| s.color == hl.string));
-    assert!(spans.iter().any(|s| s.color == hl.comment));
+    assert_eq!(&line[tokens[0].range.clone()], "let");
+    assert_eq!(tokens[0].kind, CodeTokenKind::Keyword);
+    assert!(tokens.iter().any(|t| t.kind == CodeTokenKind::String));
+    assert!(tokens.iter().any(|t| t.kind == CodeTokenKind::Comment));
+}
+
+#[test]
+fn edit_history_groups_forces_undoes_redoes_and_clears() {
+    use tuff_live_core::{EditHistory, HistorySnapshot};
+
+    let snap = |text: &str, pos: usize| HistorySnapshot {
+        text: text.to_owned(),
+        selection: pos..pos,
+        reversed: false,
+    };
+
+    let mut hist = EditHistory::new();
+    assert!(hist.undo(snap("a", 1)).is_none());
+
+    // Two unforced edits inside the grouping window coalesce onto the first snapshot.
+    hist.record(snap("a", 1), false);
+    hist.record(snap("ab", 2), false);
+    assert_eq!(hist.undo(snap("abc", 3)), Some(snap("a", 1)));
+    assert_eq!(hist.redo(snap("a", 1)), Some(snap("abc", 3)));
+
+    // Forced edit always pushes a new snapshot and clears redo.
+    hist.record(snap("abc", 3), true);
+    assert!(hist.redo(snap("abcd", 4)).is_none());
+    assert_eq!(hist.undo(snap("abcd", 4)), Some(snap("abc", 3)));
+    assert_eq!(hist.undo(snap("abc", 3)), Some(snap("a", 1)));
+
+    hist.record(snap("x", 1), true);
+    hist.clear();
+    assert!(hist.undo(snap("xy", 2)).is_none());
+}
+
+#[test]
+fn editing_helpers_handle_lists_outdent_and_checkbox_toggle() {
+    use tuff_live_core::{
+        is_list_line, outdent_remove_len, smart_newline_edit, toggle_checkbox_edit,
+    };
+
+    // Unordered list continuation + empty-item exit.
+    let buf = TextBuffer::new("- [ ] task\n  - nested\n- ");
+    let syn = DocumentSyntax::parse(&buf);
+    assert!(is_list_line(&syn, 0));
+    assert!(is_list_line(&syn, 1));
+    assert_eq!(
+        smart_newline_edit(&buf, &syn, 10),
+        Some((10..10, "\n- [ ] ".to_owned()))
+    );
+    assert_eq!(
+        smart_newline_edit(&buf, &syn, buf.len()),
+        Some((buf.line_range(2), String::new()))
+    );
+
+    // Ordered list increments number.
+    let ord = TextBuffer::new("3. third");
+    let ord_syn = DocumentSyntax::parse(&ord);
+    assert_eq!(
+        smart_newline_edit(&ord, &ord_syn, ord.len()),
+        Some((8..8, "\n4. ".to_owned()))
+    );
+
+    // Outdent respects list (2 spaces), regular text (4 spaces), and tab (1 byte).
+    let indent_buf = TextBuffer::new("    - item\n      plain\n\tindented");
+    let indent_syn = DocumentSyntax::parse(&indent_buf);
+    assert_eq!(outdent_remove_len(&indent_buf, &indent_syn, 0), 2);
+    assert_eq!(outdent_remove_len(&indent_buf, &indent_syn, 1), 4);
+    assert_eq!(outdent_remove_len(&indent_buf, &indent_syn, 2), 1);
+
+    // Checkbox toggle computes single-byte edit without moving caret.
+    assert_eq!(toggle_checkbox_edit(&buf, 2), Some((3..4, "x", true)));
+    let checked = TextBuffer::new("- [x] done");
+    assert_eq!(toggle_checkbox_edit(&checked, 2), Some((3..4, " ", false)));
+    assert_eq!(toggle_checkbox_edit(&buf, 0), None);
 }
 
 #[test]
 fn callouts_parse_render_icon_title_and_unfold_when_active() {
-    use tuff_live::CalloutKind;
+    use tuff_live_core::CalloutKind;
 
     let doc = "> [!TIP] Совет\n> Тело **callout**\n\n> [!WARNING]\n> Осторожно\n\nend";
     let buf = TextBuffer::new(doc);

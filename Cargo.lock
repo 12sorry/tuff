@@ -7271,7 +7271,12 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "gpui-pre",
+ "tuff-live-core",
 ]
+
+[[package]]
+name = "tuff-live-core"
+version = "0.1.0"
 
 [[package]]
 name = "typenum"

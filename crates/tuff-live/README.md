@@ -2,11 +2,11 @@
 
 Standalone Obsidian-style live-preview Markdown editor widget for [GPUI](https://gpui.rs) (`gpui-kit`), with **zero dependency on `mdpad-core`**.
 
-Built around a single canonical UTF-8 buffer and a pure-Rust bidirectional projection engine (`doc_byte <-> visual_byte`) rendered via `gpui::list` + `WrappedLine` + `EntityInputHandler`.
+Built around a single canonical UTF-8 buffer and the zero-dependency pure-Rust [`tuff-live-core`](../tuff-live-core) engine (`buffer`, `syntax`, `projection`, `highlight`, `editing`, `history`), re-exported by `tuff-live` and rendered via `gpui::list` + `WrappedLine` + `EntityInputHandler`.
 
 ## Features
 
-- **Pure-Rust syntax & projection engine** (`buffer.rs`, `syntax.rs`, `projection.rs`):
+- **Pure-Rust syntax & projection engine** (re-exported from zero-dependency [`tuff-live-core`](../tuff-live-core)):
   - ATX headings (`1..=6`), quotes (including nested and `- >`), ordered/unordered lists, interactive task checkboxes (`- [ ]` / `- [x]`), horizontal rules, fenced code blocks (unclosed-EOF safe, collapsed fences with language badge).
   - Inline spans: `***`/`**`/`*`/`__`/`_`, `~~strike~~`, multi-backtick `` `code` ``, `==highlight==`, `[links](url)` with balanced parentheses, `[[wikilink|alias]]`, `![alt](url)` / `![[image|width]]`, `\` escapes.
   - Display math (`$$ ... $$`, single-line `$$expr$$`) and inline math (`$expr$`, skipping currency like `$5 and $10`).

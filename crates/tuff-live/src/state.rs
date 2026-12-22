@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::{
     point, px, size, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle,
@@ -23,21 +22,13 @@ pub enum ScrollAlign {
 }
 
 use crate::buffer::TextBuffer;
+use crate::editing::{is_list_line, outdent_remove_len, smart_newline_edit, toggle_checkbox_edit};
 use crate::highlight::{BasicCodeHighlighter, CodeHighlighter};
+use crate::history::{EditHistory, HistorySnapshot};
 use crate::projection::{project_line, Bias, LineProjection, ProjectionContext, RevealPolicy};
 use crate::syntax::{DocumentSyntax, LineKind};
 use crate::theme::LiveTheme;
 use crate::widget::{BlockWidgetProvider, LiveEvent};
-
-const HISTORY_LIMIT: usize = 200;
-const HISTORY_GROUP_WINDOW: Duration = Duration::from_millis(500);
-
-#[derive(Clone)]
-struct HistorySnapshot {
-    text: String,
-    selection: Range<usize>,
-    reversed: bool,
-}
 
 /// Cached shaping/layout geometry for a painted logical line.
 #[derive(Clone)]
@@ -82,9 +73,7 @@ pub struct LiveEditorState {
     custom_highlighter: bool,
     builtin_history: bool,
     smart_lists: bool,
-    undo_stack: Vec<HistorySnapshot>,
-    redo_stack: Vec<HistorySnapshot>,
-    last_history_at: Option<Instant>,
+    history: EditHistory,
     geometry: LineGeometryCache,
     /// Last document-level bounds painted by the root editor element.
     pub(crate) last_bounds: Bounds<Pixels>,
@@ -137,9 +126,7 @@ impl LiveEditorState {
             custom_highlighter: false,
             builtin_history: true,
             smart_lists: true,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_history_at: None,
+            history: EditHistory::new(),
             geometry: Rc::new(RefCell::new(HashMap::new())),
             last_bounds: Bounds::default(),
             last_content_width: None,
@@ -206,9 +193,7 @@ impl LiveEditorState {
 
     /// Clear built-in Undo/Redo history.
     pub fn clear_history(&mut self) {
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.last_history_at = None;
+        self.history.clear();
     }
 
     /// Install a custom syntax highlighter for fenced code blocks (or `None` to disable).
@@ -254,13 +239,10 @@ impl LiveEditorState {
         if self.readonly || !self.builtin_history {
             return false;
         }
-        let Some(prev) = self.undo_stack.pop() else {
+        let current = self.snapshot();
+        let Some(prev) = self.history.undo(current) else {
             return false;
         };
-        self.redo_stack.push(self.snapshot());
-        if self.redo_stack.len() > HISTORY_LIMIT {
-            self.redo_stack.remove(0);
-        }
         self.restore_snapshot(prev, cx);
         true
     }
@@ -270,13 +252,10 @@ impl LiveEditorState {
         if self.readonly || !self.builtin_history {
             return false;
         }
-        let Some(next) = self.redo_stack.pop() else {
+        let current = self.snapshot();
+        let Some(next) = self.history.redo(current) else {
             return false;
         };
-        self.undo_stack.push(self.snapshot());
-        if self.undo_stack.len() > HISTORY_LIMIT {
-            self.undo_stack.remove(0);
-        }
         self.restore_snapshot(next, cx);
         true
     }
@@ -293,20 +272,8 @@ impl LiveEditorState {
         if !self.builtin_history {
             return;
         }
-        let now = Instant::now();
-        let should_push = force
-            || self.undo_stack.is_empty()
-            || self
-                .last_history_at
-                .is_none_or(|at| now.duration_since(at) > HISTORY_GROUP_WINDOW);
-        if should_push {
-            self.undo_stack.push(self.snapshot());
-            if self.undo_stack.len() > HISTORY_LIMIT {
-                self.undo_stack.remove(0);
-            }
-        }
-        self.redo_stack.clear();
-        self.last_history_at = if force { None } else { Some(now) };
+        let current = self.snapshot();
+        self.history.record(current, force);
     }
 
     fn restore_snapshot(&mut self, snap: HistorySnapshot, cx: &mut Context<Self>) {
@@ -317,7 +284,7 @@ impl LiveEditorState {
         self.extra_selections.clear();
         self.marked_range = None;
         self.goal_x = None;
-        self.last_history_at = None;
+        self.history.reset_group();
         self.geometry.borrow_mut().clear();
         self.list_state.reset(self.buffer.line_count());
         self.bump_revision();
@@ -804,26 +771,17 @@ impl LiveEditorState {
         if self.readonly {
             return false;
         }
-        let bytes = self.buffer.as_str().as_bytes();
-        if bracket_offset + 2 >= bytes.len()
-            || bytes[bracket_offset] != b'['
-            || bytes[bracket_offset + 2] != b']'
-        {
+        let Some((check_range, replacement, checked)) =
+            toggle_checkbox_edit(&self.buffer, bracket_offset)
+        else {
             return false;
-        }
-        let check_pos = bracket_offset + 1;
-        let (replacement, checked) = match bytes[check_pos] {
-            b' ' => ("x", true),
-            b'x' | b'X' => (" ", false),
-            _ => return false,
         };
         let saved_sel = self.selection.clone();
         let saved_rev = self.selection_reversed;
         let saved_goal = self.goal_x;
         self.record_history(true);
 
-        self.buffer
-            .replace_range(check_pos..(check_pos + 1), replacement);
+        self.buffer.replace_range(check_range, replacement);
         self.syntax = DocumentSyntax::parse(&self.buffer);
         self.selection = self.buffer.clamp_range(saved_sel);
         self.selection_reversed = saved_rev;
@@ -1373,57 +1331,9 @@ impl LiveEditorState {
             return;
         }
         if self.smart_lists && self.selection.is_empty() {
-            let head = self.cursor();
-            let line_ix = self.buffer.byte_to_line(head);
-            let line_range = self.buffer.line_range(line_ix);
-            let action = match self.syntax.lines.get(line_ix).map(|l| &l.kind) {
-                Some(LineKind::TaskItem {
-                    list_marker,
-                    checkbox_trailing,
-                    ..
-                }) if head >= checkbox_trailing.end => {
-                    if self
-                        .buffer
-                        .slice(checkbox_trailing.end..line_range.end)
-                        .trim()
-                        .is_empty()
-                    {
-                        Some((line_range.clone(), String::new()))
-                    } else {
-                        let indent = self.buffer.slice(line_range.start..list_marker.start);
-                        let bullet = self.buffer.slice(list_marker.clone());
-                        Some((head..head, format!("\n{indent}{bullet}[ ] ")))
-                    }
-                }
-                Some(LineKind::ListItem {
-                    marker, ordered, ..
-                }) if head >= marker.end => {
-                    if self
-                        .buffer
-                        .slice(marker.end..line_range.end)
-                        .trim()
-                        .is_empty()
-                    {
-                        Some((line_range.clone(), String::new()))
-                    } else {
-                        let indent = self.buffer.slice(line_range.start..marker.start);
-                        let marker_text = self.buffer.slice(marker.clone());
-                        let next_marker = if *ordered {
-                            let trimmed = marker_text.trim_end();
-                            let delim = trimmed.chars().last().unwrap_or('.');
-                            let num_str =
-                                &trimmed[..trimmed.len().saturating_sub(delim.len_utf8())];
-                            let num = num_str.parse::<usize>().unwrap_or(1);
-                            format!("{}{delim} ", num + 1)
-                        } else {
-                            marker_text.to_owned()
-                        };
-                        Some((head..head, format!("\n{indent}{next_marker}")))
-                    }
-                }
-                _ => None,
-            };
-            if let Some((range, replacement)) = action {
+            if let Some((range, replacement)) =
+                smart_newline_edit(&self.buffer, &self.syntax, self.cursor())
+            {
                 self.record_history(true);
                 self.replace_range(range, &replacement, cx);
                 let new_line = self.buffer.byte_to_line(self.cursor());
@@ -1440,11 +1350,7 @@ impl LiveEditorState {
         }
         let head = self.cursor();
         let line_ix = self.buffer.byte_to_line(head);
-        let is_list = matches!(
-            self.syntax.lines.get(line_ix).map(|l| &l.kind),
-            Some(LineKind::ListItem { .. } | LineKind::TaskItem { .. })
-        );
-        if is_list && self.selection.is_empty() {
+        if is_list_line(&self.syntax, line_ix) && self.selection.is_empty() {
             let line_start = self.buffer.line_range(line_ix).start;
             self.record_history(true);
             self.replace_range(line_start..line_start, "  ", cx);
@@ -1461,25 +1367,11 @@ impl LiveEditorState {
         }
         let head = self.cursor();
         let line_ix = self.buffer.byte_to_line(head);
-        let line_range = self.buffer.line_range(line_ix);
-        let is_list = matches!(
-            self.syntax.lines.get(line_ix).map(|l| &l.kind),
-            Some(LineKind::ListItem { .. } | LineKind::TaskItem { .. })
-        );
-        let max_spaces = if is_list { 2 } else { 4 };
-        let line_text = self.buffer.slice(line_range.clone());
-        let remove = if line_text.starts_with('\t') {
-            1
-        } else {
-            line_text
-                .bytes()
-                .take(max_spaces)
-                .take_while(|b| *b == b' ')
-                .count()
-        };
+        let remove = outdent_remove_len(&self.buffer, &self.syntax, line_ix);
         if remove == 0 {
             return;
         }
+        let line_range = self.buffer.line_range(line_ix);
         self.record_history(true);
         let new_head = head.saturating_sub(remove).max(line_range.start);
         self.replace_range(line_range.start..(line_range.start + remove), "", cx);

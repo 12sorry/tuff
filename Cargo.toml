@@ -10,6 +10,7 @@ members = [
     "crates/mdpad-mod-status",
     "crates/mdpad-mod-wasm",
     "crates/mdpad-modules",
+    "crates/tuff-live-core",
     "crates/tuff-live",
 ]
 # The example plugins under plugins/ are detached crates (`[workspace]` in
@@ -51,6 +52,7 @@ mdpad-mod-sidebar = { path = "crates/mdpad-mod-sidebar" }
 mdpad-mod-status = { path = "crates/mdpad-mod-status" }
 mdpad-mod-toolbar = { path = "crates/mdpad-mod-toolbar" }
 mdpad-mod-wasm = { path = "crates/mdpad-mod-wasm" }
+tuff-live-core = { path = "crates/tuff-live-core" }
 tuff-live = { path = "crates/tuff-live" }
 
 [workspace.lints.rust]
